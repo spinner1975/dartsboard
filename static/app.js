@@ -453,12 +453,16 @@ async function viewGame(id) {
     if (typeof e === 'string' && before && game.players.get(before.id).turns.filter(t => t.bust).length > bustsBefore) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
+    // Eine 180 wird gefeiert, egal wie sie eingetragen wurde
+    if (g.mode === 'x01' && typeof e === 'string' && !game.turn && game.players.get(before.id).turns.at(-1).score === 180) stopFireworks = fireworks(slot);
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
   const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge' }[e.t]);
+  let stopFireworks = () => {};
   function undo() {
     if (!g.events.length) return;
+    stopFireworks();
     spots.delete(g.events.length - 1);
     toast('Zurückgenommen: ' + describe(g.events.at(-1)));
     change(g.events.slice(0, -1));
@@ -538,16 +542,14 @@ async function viewGame(id) {
     for (let i = game.dartsLeft; i > 0; i--) events.push('M');
     change(events);
   });
-  // „Frühstück“: die typische Aufnahme 5, 20, 1. Nach Überwerfen oder Sieg zählt kein weiterer Dart,
-  // sonst landete er schon beim nächsten Spieler.
-  const breakfast = g.mode === 'x01' && button('Frühstück', () => {
-    for (const e of ['S5', 'S20', 'S1']) if (!push(e) || !game.turn) break;
-  }, 'breakfast');
-  if (breakfast) breakfast.title = '5, 20 und 1 eintragen';
+  // Ganze Aufnahme mit einem Tipp: „Frühstück“ (5, 20, 1) und 180. Nach Überwerfen oder Sieg zählt kein
+  // weiterer Dart, sonst landete er schon beim nächsten Spieler.
+  const shots = g.mode === 'x01' ? [['Frühstück', ['S5', 'S20', 'S1'], '5, 20 und 1 eintragen'], ['180', ['T20', 'T20', 'T20'], 'Dreimal Triple 20 eintragen']].map(([label, darts, hint]) =>
+    button(label, () => { for (const e of darts) if (!push(e) || !game.turn) break; }, 'shot', { title: hint })) : [];
   const title = h('h1');
   const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
   if (!kinds.some(k => k[0] === kind)) kind = 'board';
-  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, breakfast, undoButton, nextButton));
+  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, shots, undoButton, nextButton));
   app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), title, net,
     iconButton('people', 'Spieler und Spiel ändern', manage)), scores, entry);
 
@@ -584,7 +586,7 @@ async function viewGame(id) {
     undoButton.disabled = !g.events.length || g.status === 'done' && !g.mine;
     nextButton.hidden = kind === 'sum' && !game.turn;
     nextButton.disabled = game.over;
-    if (breakfast) breakfast.disabled = game.over || !!game.turn; // nur für eine ganze Aufnahme
+    for (const b of shots) b.disabled = game.over || !!game.turn; // nur für eine ganze Aufnahme
     entry.classList.toggle('finished', game.over);
     app.classList.toggle('tafel-on', kind === 'table' && !game.over);
     if (game.over) {
@@ -760,6 +762,58 @@ function hitMap(hits) {
   const all = Object.entries(hits).sort((a, b) => b[1] - a[1]), total = all.reduce((a, x) => a + x[1], 0);
   if (!total) return h('p', { class: 'quiet' }, 'Keine einzelnen Würfe gespeichert. Summen haben kein Feld, darum bleibt das Trefferbild leer.');
   return h('div', { class: 'hitmap' }, Board.heat(hits), table(['Feld', 'Würfe', 'Anteil'], all.slice(0, 8).map(([e, n]) => [Board.speak(e), n, Stats.num(n / total * 100, 1, ' %')])));
+}
+
+// ---------- Feuerwerk ----------
+
+/** Zehn Sekunden Feuerwerk über der Scheibe (ohne Scheibe über der Eingabe). Liegt nur obenauf,
+    weiterwerfen geht dabei. Gibt eine Funktion zurück, die es vorzeitig beendet. */
+function fireworks(slot) {
+  document.querySelector('.fireworks')?.remove();
+  const canvas = h('canvas', { class: 'fireworks', 'aria-hidden': 'true' }), c = canvas.getContext('2d');
+  const colors = ['#ffd23f', '#ff5a36', '#37e24a', '#3fb8ff', '#ff6fd8', '#ffffff'], sparks = [], start = performance.now();
+  let next = 0, last = start;
+  document.body.append(canvas);
+  const draw = now => {
+    if (!canvas.isConnected) return;
+    if (now - start > 10000 || !slot.isConnected) { canvas.remove(); return; }
+    const r = (slot.querySelector('.board-box') || slot).getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const w = Math.round(r.width), t = Math.round(r.height), step = Math.min((now - last) / 16.7, 3);
+    last = now;
+    if (canvas.width !== w * dpr || canvas.height !== t * dpr) { canvas.width = w * dpr; canvas.height = t * dpr; }
+    Object.assign(canvas.style, { left: r.left + 'px', top: r.top + 'px', width: w + 'px', height: t + 'px' });
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Alte Funken verblassen, dadurch ziehen sie eine Spur
+    c.globalCompositeOperation = 'destination-out';
+    c.fillStyle = 'rgba(0,0,0,.22)';
+    c.fillRect(0, 0, w, t);
+    c.globalCompositeOperation = 'source-over';
+    const size = Math.min(w, t);
+    if (now >= next && now - start < 8600) {
+      next = now + 260 + Math.random() * 300;
+      const x = w * (.15 + Math.random() * .7), y = t * (.12 + Math.random() * .6), color = colors[Math.random() * colors.length | 0];
+      for (let i = 0; i < 70; i++) {
+        const angle = Math.random() * Math.PI * 2, speed = size / 110 * Math.sqrt(Math.random());
+        sparks.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: 45 + Math.random() * 35, color });
+      }
+    }
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.x += s.vx * step; s.y += s.vy * step; s.vx *= .98; s.vy = s.vy * .98 + .05 * step; s.life -= step;
+      if (s.life <= 0) { sparks.splice(i, 1); continue; }
+      c.globalAlpha = Math.min(1, s.life / 30);
+      c.fillStyle = s.color;
+      c.beginPath(); c.arc(s.x, s.y, Math.max(1.6, size / 190), 0, 7); c.fill();
+    }
+    c.globalAlpha = 1;
+    c.font = `800 ${size * .24}px system-ui, sans-serif`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.lineWidth = size * .025; c.lineJoin = 'round'; c.strokeStyle = '#000'; c.fillStyle = '#ffd23f';
+    c.strokeText('180!', w / 2, t / 2); c.fillText('180!', w / 2, t / 2);
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+  return () => canvas.remove();
 }
 
 // ---------- Auswertung eines Spiels ----------

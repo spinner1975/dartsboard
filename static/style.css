@@ -184,8 +184,10 @@ main > section:empty { display: none; }
 .entry .choice legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .entry .segments { margin: 0; flex-wrap: nowrap; gap: .3rem; }
 .entry .segments span { min-height: 2.4rem; padding: 0 .3rem; }
-.under { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; }
-.entry.finished .choice, .entry.finished .under .btn:last-child, .entry.finished .breakfast { display: none; }
+.under { display: grid; grid-auto-flow: column; grid-auto-columns: auto; gap: .5rem; }
+.under .btn { padding-inline: .4rem; white-space: nowrap; }
+.fireworks { position: fixed; z-index: 30; pointer-events: none; }
+.entry.finished .choice, .entry.finished .under .btn:last-child, .entry.finished .shot { display: none; }
 .finish { display: grid; gap: .7rem; text-align: center; padding: 1rem 0; }
 .finish h2 { font: 700 clamp(2.4rem, 11vw, 3.6rem)/1 var(--num); overflow-wrap: anywhere; }
 
