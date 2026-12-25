@@ -538,10 +538,16 @@ async function viewGame(id) {
     for (let i = game.dartsLeft; i > 0; i--) events.push('M');
     change(events);
   });
+  // „Frühstück“: die typische Aufnahme 5, 20, 1. Nach Überwerfen oder Sieg zählt kein weiterer Dart,
+  // sonst landete er schon beim nächsten Spieler.
+  const breakfast = g.mode === 'x01' && button('Frühstück', () => {
+    for (const e of ['S5', 'S20', 'S1']) if (!push(e) || !game.turn) break;
+  }, 'breakfast');
+  if (breakfast) breakfast.title = '5, 20 und 1 eintragen';
   const title = h('h1');
   const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
   if (!kinds.some(k => k[0] === kind)) kind = 'board';
-  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, undoButton, nextButton));
+  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, breakfast, undoButton, nextButton));
   app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), title, net,
     iconButton('people', 'Spieler und Spiel ändern', manage)), scores, entry);
 
@@ -578,6 +584,7 @@ async function viewGame(id) {
     undoButton.disabled = !g.events.length || g.status === 'done' && !g.mine;
     nextButton.hidden = kind === 'sum' && !game.turn;
     nextButton.disabled = game.over;
+    if (breakfast) breakfast.disabled = game.over || !!game.turn; // nur für eine ganze Aufnahme
     entry.classList.toggle('finished', game.over);
     app.classList.toggle('tafel-on', kind === 'table' && !game.over);
     if (game.over) {
