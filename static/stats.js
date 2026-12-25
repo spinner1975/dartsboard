@@ -108,6 +108,48 @@ const Stats = (() => {
     return [quota, ['Als Fuchs entkommen', `${m.foxWins} von ${m.asFox}`], ['Als Jäger gefangen', `${m.hunterWins} von ${m.asHunter}`]];
   }
 
-  return { blank, load, add, KEY, key, num, facts };
+  // ---------- Alle Würfe, quer durch die Spielarten ----------
+  const blankTotal = () => ({ games: 0, darts: 0, points: 0, single: 0, double: 0, triple: 0, miss: 0, bull: 0, t20: 0, hits: {}, modes: {} });
+
+  /** Jeden geworfenen Dart eines Spielers zählen, auch aus laufenden und abgebrochenen Spielen.
+      Punkte sind der Wert des getroffenen Felds, egal ob er im Spiel gezählt hat. */
+  function addTotal(s, game, id) {
+    const p = game.players.get(id);
+    if (!p || !p.turns.length) return s;
+    let darts = 0, points = 0;
+    for (const t of p.turns) {
+      darts += Darts.used(t);
+      if (t.sum !== undefined) points += t.sum;
+      for (const d of t.darts) {
+        s.hits[d.e] = (s.hits[d.e] || 0) + 1;
+        if (d.e === 'M') { s.miss++; continue; }
+        const times = 'SDT'.indexOf(d.e[0]) + 1, field = +d.e.slice(1);
+        points += times * field;
+        s[['single', 'double', 'triple'][times - 1]]++;
+        if (field === 25) s.bull++;
+        if (d.e === 'T20') s.t20++;
+      }
+    }
+    if (!darts) return s;
+    s.games++;
+    s.darts += darts;
+    s.points += points;
+    const m = s.modes[game.mode] = s.modes[game.mode] || { games: 0, darts: 0, points: 0 };
+    m.games++;
+    m.darts += darts;
+    m.points += points;
+    return s;
+  }
+
+  /** Feldarten gibt es nur für einzeln erfasste Darts, nicht für eingetippte Summen. */
+  function totalFacts(s) {
+    const single = s.single + s.double + s.triple + s.miss;
+    const share = n => (single ? `${num(n)} (${num(n / single * 100, 0, ' %')})` : '–');
+    return [['Geworfene Darts', num(s.darts)], ['Geworfene Punkte', num(s.points)], ['Schnitt pro Wurf', num(ratio(s.points, s.darts), 2)],
+      ['Schnitt pro 3 Darts', num(ratio(s.points, s.darts, 3), 1)], ['Einfach', share(s.single)], ['Doppel', share(s.double)],
+      ['Triple', share(s.triple)], ['Bull', share(s.bull)], ['Triple 20', share(s.t20)], ['Daneben', share(s.miss)]];
+  }
+
+  return { blank, load, add, KEY, key, num, facts, blankTotal, addTotal, totalFacts };
 })();
 if (typeof module !== 'undefined') module.exports = Stats;

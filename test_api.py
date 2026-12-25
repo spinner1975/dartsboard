@@ -143,7 +143,7 @@ def run(env):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
     expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
-    expect("Laufendes Spiel nicht in der Statistik", call("GET", "stats", cookie=anna)[1]["games"], [])
+    expect("Laufendes Spiel steht als offen in der Statistik", [g["status"] for g in call("GET", "stats", cookie=anna)[1]["games"]], ["open"])
     expect("Spiel beenden", save(2, ["T20"], "done", {"winners": [anna_id], "rows": [{"p": anna_id, "v": "fertig"}]})[0], 200)
     expect("Statistik enthält alle Würfe", call("GET", "stats", cookie=anna)[1]["games"][0]["events"], ["T20"])
     expect("Verlauf", call("GET", "games", cookie=anna)[1]["done"][0]["result"]["winners"], [anna_id])
@@ -227,7 +227,7 @@ def run(env):
     expect("Zurück zur Vorgabe", read("/app-icon.png") == standard, True)
     expect("Turnier nur mit Anmeldung", call("GET", "tournaments")[0], 401)
     expect("Turnier löschen", call("DELETE", f"tournaments/{cup_id}", cookie=anna)[0], 200)
-    expect("Spiele bleiben", [g["tournament"] for g in call("GET", "stats", cookie=anna)[1]["games"]], [None])
+    expect("Spiele bleiben", [g["tournament"] for g in call("GET", "stats", cookie=anna)[1]["games"] if g["status"] != "open"], [None])
 
     uid = call("GET", "state", cookie=anna)[1]["user"]["id"]
     expect("Zugang löschen", call("DELETE", f"admin/users/{uid}", cookie=admin)[0], 200)

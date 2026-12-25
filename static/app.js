@@ -110,6 +110,7 @@ function select(label, options, value, onchange) {
 
 const nameOf = id => (players.find(p => p.id === id) || { name: 'Gelöschter Spieler' }).name;
 const dateOf = (s, time = true) => new Date(s * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) });
+const timeOf = s => new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 /** Spieler oder Team, zu dem "id" in diesem Spiel gehört. g: Spiel vom Server oder gerechnetes Spiel. */
 const sideName = (g, id) => ((g.config.teams || []).find(t => t.includes(id)) || [id]).map(nameOf).join(' & ');
 function outcome(g, winners) {
@@ -479,6 +480,32 @@ async function viewGame(id) {
     set('S');
     return { el: pad, update(targets) { for (const k of pad.querySelectorAll('[data-n]')) k.classList.toggle('off', !!targets && !targets.has(+k.dataset.n)); } };
   }
+  /** Cricket-Tafel: je Seite eine Zeile. Wer dran ist, trägt direkt in seiner Zeile ein. */
+  function tablePad() {
+    const el = h('div', { class: 'tafel' });
+    function update() {
+      const numbers = [...g.config.numbers].sort((a, b) => (a === 25) - (b === 25) || b - a), sides = game.sides();
+      const dead = n => sides.every(p => p.marks[n] >= 3);
+      const key = (label, e, mark) => h('button', { type: 'button', 'aria-label': Board.speak(e), onclick: () => push(e) }, h('span', {}, label), mark);
+      const rows = sides.map(p => {
+        const on = game.members(p.id).includes(game.cur);
+        const cells = numbers.map(n => {
+          const label = n === 25 ? (on ? 'SB' : 'B') : n, mark = markSvg(p.marks[n]);
+          return h('div', { class: 'tf-col' + (dead(n) ? ' dead' : '') }, on
+            ? [key(label, 'S' + n, mark), n !== 25 && key('D', 'D' + n), n !== 25 && key('T', 'T' + n), n === 25 && key('DB', 'D25')]
+            : h('div', { class: 'tf-cell' }, h('span', {}, label), mark));
+        });
+        return h('div', { class: 'tf-row' + (on ? ' on' : ''), 'aria-current': on ? 'true' : null },
+          h('div', { class: 'tf-name' }, h('strong', {}, sideName(game, p.id)), on && game.config.teams && h('small', {}, nameOf(game.cur) + ' wirft')),
+          h('div', { class: 'tf-pts', 'aria-label': p.points + ' Punkte' }, p.points),
+          on && h('button', { type: 'button', class: 'tf-out', 'aria-label': 'Daneben', onclick: () => push('M') }, 'OUT'),
+          h('div', { class: 'tf-cells' }, cells));
+      });
+      el.replaceChildren(h('div', { class: 'tf-status', 'aria-live': 'polite' }, h('strong', {}, nameOf(game.cur)), throwBoxes(game), lastTurn(game)), ...rows);
+      queueMicrotask(() => el.querySelector('.tf-row.on')?.scrollIntoView({ block: 'nearest' }));
+    }
+    return { el, update };
+  }
   function sumPad() {
     let value = '';
     const out = h('output', { 'aria-live': 'polite' }), note = h('p', { class: 'quiet' });
@@ -501,7 +528,7 @@ async function viewGame(id) {
       for (const b of el.querySelectorAll('button')) b.disabled = !!game.turn;
     } };
   }
-  const pads = { board, fields: numberPad(), sum: sumPad() };
+  const pads = { board, fields: numberPad(), sum: sumPad(), table: tablePad() };
 
   // --- Aufbau ---
   const scores = h('section', { class: 'scores', 'aria-label': 'Spielstand' }), entry = h('section', { class: 'entry', 'aria-label': 'Eingabe' }), slot = h('div', { class: 'slot' });
@@ -512,8 +539,8 @@ async function viewGame(id) {
     change(events);
   });
   const title = h('h1');
-  const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : [])];
-  if (!kinds.some(k => k[0] === kind)) kind = 'fields';
+  const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
+  if (!kinds.some(k => k[0] === kind)) kind = 'board';
   entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, undoButton, nextButton));
   app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), title, net,
     iconButton('people', 'Spieler und Spiel ändern', manage)), scores, entry);
@@ -547,12 +574,12 @@ async function viewGame(id) {
     game = new Darts.Game(g.mode, g.config, g.events);
     title.textContent = gameTitle(g);
     scores.replaceChildren(...drawScores(game));
-    const row = scores.querySelector('.cur'), now = scores.querySelector('.now'); // bei vielen Spielern den aktuellen zeigen
-    if (row && now) scores.scrollTop = row.offsetTop + row.offsetHeight > scores.clientHeight ? row.offsetTop - now.offsetHeight - row.offsetHeight : 0;
+    queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     undoButton.disabled = !g.events.length || g.status === 'done' && !g.mine;
     nextButton.hidden = kind === 'sum' && !game.turn;
     nextButton.disabled = game.over;
     entry.classList.toggle('finished', game.over);
+    app.classList.toggle('tafel-on', kind === 'table' && !game.over);
     if (game.over) {
       padMode = '';
       slot.replaceChildren(finishPanel());
@@ -562,8 +589,17 @@ async function viewGame(id) {
     let targets = null;
     if (g.mode === 'cricket') targets = new Set(g.config.numbers.filter(n => game.active().some(p => p.marks[n] < 3) || game.order.length === 1 && game.current.marks[n] < 3));
     else if (g.mode !== 'x01') targets = new Set([game.target(game.current)]);
-    const count = game.turn ? game.turn.darts.length : 0;
-    pads[kind].update(targets, game.turn ? game.turn.darts.map((d, i) => ({ e: d.e, at: spots.get(g.events.length - count + i) })) : []);
+    // Bis zum ersten eigenen Dart bleiben die Treffer des Vorwerfers auf der Scheibe
+    const shown = game.turn || game.last, darts = (shown && shown.darts) || [];
+    pads[kind].update(targets, darts.map((d, i) => ({ e: d.e, at: spots.get(g.events.length - darts.length + i) })), !game.turn);
+  }
+  /** Bei vielen Spielern oder wenig Platz zum aktuellen scrollen. */
+  function showCurrent() {
+    const row = scores.querySelector('.cur'), now = scores.querySelector('.now');
+    if (!row || !now) return;
+    // Oben soll, wenn Platz ist, noch die Zeile davor stehen
+    const spare = Math.max(0, Math.min(row.offsetHeight, scores.clientHeight - now.offsetHeight - row.offsetHeight));
+    scores.scrollTop = row.offsetTop + row.offsetHeight > scores.clientHeight ? row.offsetTop - now.offsetHeight - spare : 0;
   }
   function finishPanel() {
     const solo = game.players.size === 1;
@@ -604,12 +640,24 @@ async function viewGame(id) {
 const turnText = t => (t.sum !== undefined ? (t.bust ? `${t.sum}, überworfen` : String(t.sum)) : t.darts.map(d => shortDart(d.e)).join(' ') + (t.bust ? ', überworfen' : ''));
 const shortDart = e => (e === 'M' ? '0' : e === 'D25' ? 'Bull' : e[0] === 'S' ? e.slice(1) : e);
 
-function drawScores(game) {
-  const cur = game.current, out = [];
-  const three = () => h('div', { class: 'throws' }, [0, 1, 2].map(i => {
+/** Die drei Felder für die laufende Aufnahme. */
+function throwBoxes(game) {
+  return h('div', { class: 'throws' }, [0, 1, 2].map(i => {
     const d = game.turn && game.turn.darts[i];
     return h('span', { class: d ? (d.e === 'M' ? 'missed' : 'thrown') : 'free' }, d ? shortDart(d.e) : '');
   }));
+}
+
+/** Die zuletzt beendete Aufnahme, damit sie nach dem Wechsel sichtbar bleibt. */
+function lastTurn(game) {
+  const t = game.last;
+  if (!t) return null;
+  const counts = ['x01', 'cricket', 'shanghai'].includes(game.mode) && t.sum === undefined && !t.bust;
+  return h('div', { class: 'last' }, h('span', {}, `Zuletzt ${nameOf(t.p)}`), h('b', {}, turnText(t) + (counts ? ` = ${t.score}` : '')));
+}
+
+function drawScores(game) {
+  const cur = game.current, out = [];
   const turnScore = game.turn ? game.turn.score : 0;
   if (!game.over) {
     let big, note = '';
@@ -625,7 +673,7 @@ function drawScores(game) {
           : `${cur.fox ? 'Fuchs' : `Jäger, ${game.players.get(game.config.fox).pos - cur.pos} Felder dahinter`}${game.config.hits > 1 ? `, Treffer ${cur.hits} von ${game.config.hits}` : ''}`;
     }
     out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name' }, nameOf(cur.id)), h('div', { class: 'big' }, big),
-      three(), h('div', { class: 'note' }, note), game.mode === 'x01' && h('div', { class: 'sum' }, turnScore ? `+${turnScore}` : '')));
+      throwBoxes(game), h('div', { class: 'note' }, note), game.mode === 'x01' && h('div', { class: 'sum' }, turnScore ? `+${turnScore}` : ''), lastTurn(game)));
   }
   if (game.mode === 'cricket') out.push(cricketTable(game));
   else {
@@ -638,19 +686,21 @@ function drawScores(game) {
   }
   return out;
 }
-function cricketTable(game) {
-  const all = game.sides();
-  const mark = n => {
+/** Cricket-Markierung: Strich, Kreuz, Kreis mit Kreuz. */
+function markSvg(n) {
     const s = Board.svg('svg', { viewBox: '0 0 24 24', class: 'mark m' + n, role: 'img', 'aria-label': `${n} von 3` });
     if (n > 0) s.append(Board.svg('path', { d: 'M6 18 18 6' }));
     if (n > 1) s.append(Board.svg('path', { d: 'M6 6l12 12' }));
     if (n > 2) s.append(Board.svg('circle', { cx: 12, cy: 12, r: 10 }));
     return s;
-  };
+}
+
+function cricketTable(game) {
+  const all = game.sides();
   return h('div', { class: 'scroll' }, h('table', { class: 'cricket' }, h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr' }, 'Spieler')),
     game.config.numbers.map(n => h('th', { scope: 'col', class: all.every(p => p.marks[n] >= 3) ? 'dead' : '' }, n === 25 ? 'Bull' : n)), h('th', { scope: 'col' }, 'Punkte'))),
   h('tbody', {}, all.map(p => h('tr', { class: !game.over && game.members(p.id).includes(game.cur) ? 'cur' : '' }, h('th', { scope: 'row', class: game.config.teams ? 'team' : '' }, sideName(game, p.id)),
-    game.config.numbers.map(n => h('td', {}, mark(p.marks[n]))), h('td', { class: 'pts' }, p.points))))));
+    game.config.numbers.map(n => h('td', {}, markSvg(p.marks[n]))), h('td', { class: 'pts' }, p.points))))));
 }
 
 // ---------- Diagramme ----------
@@ -906,7 +956,7 @@ async function viewStats() {
   try { raw = (await api('GET', 'stats')).games; } catch (e) { if (user) page('#statistik', 'Statistik', h('p', { class: 'error' }, e.message)); return; }
   if (location.hash !== '#statistik') return;
   if (!raw.length) {
-    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald das erste Spiel beendet ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), button('Neues Spiel', () => go('#'), 'primary')));
+    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald der erste Dart geworfen ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), button('Neues Spiel', () => go('#'), 'primary')));
     return;
   }
   const games = raw.map(g => ({ g, game: Stats.load(g) }));
@@ -914,11 +964,15 @@ async function viewStats() {
   if (!players.some(p => p.id === +f.player)) f.player = (players[0] || {}).id;
   const body = h('div'), set = (k, v) => { f[k] = v; store.set('stats', f); draw(); };
   page('#statistik', 'Statistik', h('div', { class: 'filters' },
-    select('Spielart', Object.entries(MODES), f.mode, v => set('mode', v)),
-    select('Zeitraum', [[0, 'Gesamt'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate']], f.days, v => set('days', +v))), body,
-  h('p', {}, button('Alle Würfe als Tabelle laden (CSV)', () => exportCsv(games))));
+    select('Spielart', [['all', 'Alle Würfe'], ...Object.entries(MODES)], f.mode, v => set('mode', v)),
+    select('Zeitraum', [[0, 'Gesamt'], [1, 'Heute'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate']], f.days, v => set('days', +v))), body,
+  h('p', {}, button('Alle Würfe als Tabelle laden (CSV)', () => exportCsv(games.filter(x => x.g.status !== 'open')))));
   function draw() {
-    const since = f.days ? Date.now() / 1000 - f.days * 86400 : 0, part = games.filter(x => x.g.started >= since && x.g.mode === f.mode), K = Stats.KEY[f.mode];
+    // „Heute“ zählt ab Mitternacht, die längeren Zeiträume rückwärts ab jetzt
+    const since = f.days === 1 ? new Date().setHours(0, 0, 0, 0) / 1000 : f.days ? Date.now() / 1000 - f.days * 86400 : 0, inTime = games.filter(x => x.g.started >= since);
+    if (f.mode === 'all') { drawTotal(inTime); return; }
+    // Kennzahlen je Spielart zählen erst, wenn das Spiel nicht mehr läuft
+    const part = inTime.filter(x => x.g.mode === f.mode && x.g.status !== 'open'), K = Stats.KEY[f.mode];
     const sum = id => part.reduce((s, x) => Stats.add(s, x.game, id), Stats.blank());
     const rows = players.map(p => [p, sum(p.id)]).filter(r => r[1].games).sort((a, b) => K.get(b[1]) - K.get(a[1]));
     if (!rows.length) { body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, `In diesem Zeitraum gibt es kein beendetes Spiel ${MODES[f.mode]}.`))); return; }
@@ -933,7 +987,7 @@ async function viewStats() {
       h('h2', { class: 'person' }, p.name),
       facts(Stats.facts(f.mode, s)),
       h('section', {}, h('h3', {}, `${K.label} je Spiel`), trend.length < 2 ? h('p', { class: 'quiet' }, 'Die Entwicklung erscheint ab dem zweiten Spiel.')
-        : lineChart([{ name: p.name, slot: 1, points: trend.map((t, i) => [i + 1, t.v]) }], { xText: i => dateOf(trend[i - 1].x.g.started, false), yText: v => Stats.num(v, Number.isInteger(v) ? 0 : K.digits), label: 'Entwicklung von Spiel zu Spiel' }),
+        : lineChart([{ name: p.name, slot: 1, points: trend.map((t, i) => [i + 1, t.v]) }], { xText: i => f.days === 1 ? timeOf(trend[i - 1].x.g.started) : dateOf(trend[i - 1].x.g.started, false), yText: v => Stats.num(v, Number.isInteger(v) ? 0 : K.digits), label: 'Entwicklung von Spiel zu Spiel' }),
       trend.length > 1 && h('details', {}, h('summary', {}, 'Als Tabelle'), table(['Datum', 'Spiel', K.label], [...trend].reverse().map(t => [dateOf(t.x.g.started), h('a', { href: '#auswertung/' + t.x.g.id }, gameTitle(t.x.g)), Stats.num(t.v, K.digits, K.unit)])))),
       numbers.length > 0 && h('section', {}, h('h3', {}, 'Trefferquote je Zielzahl'), h('div', { class: 'bars' }, numbers.map(([n, a, b]) => {
         const bar = h('i');
@@ -942,6 +996,26 @@ async function viewStats() {
       })), h('p', { class: 'quiet' }, 'In Prozent der Darts auf diese Zahl.')),
       h('section', {}, h('h3', {}, 'Trefferbild'), hitMap(s.hits)),
     ].filter(Boolean));
+  }
+  function drawTotal(part) {
+    const sum = id => part.reduce((s, x) => Stats.addTotal(s, x.game, id), Stats.blankTotal());
+    const rows = players.map(p => [p, sum(p.id)]).filter(r => r[1].darts).sort((a, b) => b[1].darts - a[1].darts);
+    if (!rows.length) { body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, 'In diesem Zeitraum wurde noch nicht geworfen.'))); return; }
+    const [p, s] = rows.find(r => r[0].id === +f.player) || rows[0];
+    const avg = t => Stats.num(t.points / t.darts, 2), count = v => Stats.num(v);
+    const all = rows.reduce((a, [, t]) => ({ darts: a.darts + t.darts, points: a.points + t.points }), { darts: 0, points: 0 });
+    body.replaceChildren(
+      h('section', {}, h('h2', {}, 'Zusammen'), facts([['Geworfene Darts', count(all.darts)], ['Geworfene Punkte', count(all.points)], ['Schnitt pro Wurf', avg(all)]])),
+      h('section', {}, h('h2', {}, 'Vergleich'), h('div', { class: 'scroll' }, h('table', { class: 'data compare' },
+        h('thead', {}, h('tr', {}, ['Spieler', 'Darts', 'Punkte', 'Pro Wurf', 'Spiele'].map(t => h('th', { scope: 'col' }, t)))),
+        h('tbody', {}, rows.map(([q, t]) => h('tr', { class: q === p ? 'cur' : '' }, h('th', { scope: 'row' }, h('button', { type: 'button', 'aria-pressed': q === p, onclick: () => set('player', q.id) }, q.name)),
+          h('td', {}, count(t.darts)), h('td', {}, count(t.points)), h('td', {}, avg(t)), h('td', {}, t.games))))))),
+      h('h2', { class: 'person' }, p.name),
+      facts(Stats.totalFacts(s)),
+      h('section', {}, h('h3', {}, 'Je Spielart'), table(['Spielart', 'Darts', 'Punkte', 'Pro Wurf', 'Spiele'],
+        Object.entries(MODES).filter(([m]) => s.modes[m]).map(([m, label]) => [label, count(s.modes[m].darts), count(s.modes[m].points), avg(s.modes[m]), s.modes[m].games]))),
+      h('section', {}, h('h3', {}, 'Trefferbild'), hitMap(s.hits)),
+    );
   }
   draw();
 }
@@ -1107,11 +1181,11 @@ const COLOR_ROWS = [['farbe', 'Hauptfarbe', 'Seitenkopf, Knöpfe und Spielstand'
 // Werte in der Reihenfolge von COLOR_ROWS
 const PALETTES = [
   ['Dartsgrün', Object.values(Theme.DEFAULTS)],
-  ['Blau', ['#0d4a8f', '#d6293f', '#11855c', '#eef3f9', '#14263a', '#101d2c', '#eaf1f8']],
-  ['Weinrot', ['#8a1c32', '#d6293f', '#11855c', '#f6f1f2', '#2b1a1e', '#23151a', '#f7edef']],
-  ['Schwarz und Gelb', ['#ffd500', '#d6293f', '#11855c', '#f4f4f2', '#1c1c1c', '#161616', '#f4f4f0']],
-  ['Orange', ['#b8480b', '#d6293f', '#11855c', '#f5f3f1', '#2a1f18', '#211915', '#f6f0ec']],
-  ['Violett', ['#5b3a9e', '#d6293f', '#11855c', '#f2f0f8', '#201a30', '#1a1528', '#f0ecf8']],
+  ['Blau', ['#0d4a8f', '#f23c14', '#17d32b', '#eef3f9', '#14263a', '#101d2c', '#eaf1f8']],
+  ['Weinrot', ['#8a1c32', '#f23c14', '#17d32b', '#f6f1f2', '#2b1a1e', '#23151a', '#f7edef']],
+  ['Schwarz und Gelb', ['#ffd500', '#f23c14', '#17d32b', '#f4f4f2', '#1c1c1c', '#161616', '#f4f4f0']],
+  ['Orange', ['#b8480b', '#f23c14', '#17d32b', '#f5f3f1', '#2a1f18', '#211915', '#f6f0ec']],
+  ['Violett', ['#5b3a9e', '#f23c14', '#17d32b', '#f2f0f8', '#201a30', '#1a1528', '#f0ecf8']],
 ];
 async function viewColors() {
   if (!user.admin) { go('#konto'); return; }

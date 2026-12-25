@@ -75,6 +75,7 @@ const Darts = (() => {
       this.players = new Map();
       this.order = [];
       this.turn = null; // angefangene Aufnahme
+      this.last = null; // zuletzt beendete Aufnahme
       this.over = false;
       this.winners = [];
       this.shanghai = false;
@@ -264,6 +265,7 @@ const Darts = (() => {
     }
 
     finishTurn(p) {
+      this.last = this.turn;
       this.turn = null;
       if (this.over) return;
       if (this.mode === 'shanghai') {

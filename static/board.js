@@ -36,7 +36,7 @@ const Board = (() => {
 
   function draw() {
     const root = svg('svg', { viewBox: '-118 -118 236 236', class: 'board' });
-    root.append(svg('circle', { r: R.rim, class: 'rim' }));
+    root.append(svg('circle', { r: R.rim, class: 'rim' }), svg('circle', { r: R.rim - 1.6, class: 'hoop' }));
     const parts = [];
     const part = (el, seg, n) => { el.dataset.seg = seg; el.dataset.n = n; parts.push(el); root.append(el); };
     const labels = [];
@@ -113,12 +113,12 @@ const Board = (() => {
 
     return {
       el: box,
-      /** targets: Zahlen, die gerade zählen (null = alle). darts: [{e, at}] der laufenden Aufnahme. */
-      update(targets, darts) {
+      /** targets: Zahlen, die gerade zählen (null = alle). darts: [{e, at}] der laufenden Aufnahme, mit "old" der vorigen. */
+      update(targets, darts, old) {
         for (const p of [...parts, ...labels]) p.classList.toggle('off', !!targets && !targets.has(+p.dataset.n));
         marks.replaceChildren(...darts.map((d, i) => {
           const [cx, cy] = d.at || centre(d.e, i);
-          return svg('circle', { cx, cy, r: 4, class: 'pin' });
+          return svg('circle', { cx, cy, r: 4, class: old ? 'pin old' : 'pin' });
         }));
       },
     };

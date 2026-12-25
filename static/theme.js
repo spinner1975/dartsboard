@@ -6,7 +6,7 @@
  */
 const Theme = (() => {
   // Vorgaben wie COLORS in server.py
-  const DEFAULTS = { farbe: '#0b5d45', farbe_rot: '#d6293f', farbe_gruen: '#11855c', hell_hintergrund: '#eef2f4', hell_text: '#14222b', dunkel_hintergrund: '#13212a', dunkel_text: '#edf3f5' };
+  const DEFAULTS = { farbe: '#0b5d45', farbe_rot: '#f23c14', farbe_gruen: '#17d32b', hell_hintergrund: '#eef2f4', hell_text: '#14222b', dunkel_hintergrund: '#13212a', dunkel_text: '#edf3f5' };
   const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
   const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* gilt dann bis zum Neuladen */ } };
 

@@ -293,8 +293,8 @@ def may_invite(user):
 # Farben der Seite. Zwischentöne und die Schriftfarbe auf farbigen Flächen berechnet static/theme.js.
 COLORS = {
     "farbe": ("Hauptfarbe", "#0b5d45"),
-    "farbe_rot": ("Dartscheibe Rot", "#d6293f"),
-    "farbe_gruen": ("Dartscheibe Grün", "#11855c"),
+    "farbe_rot": ("Dartscheibe Rot", "#f23c14"),
+    "farbe_gruen": ("Dartscheibe Grün", "#17d32b"),
     "hell_hintergrund": ("Hintergrund hell", "#eef2f4"),
     "hell_text": ("Schrift hell", "#14222b"),
     "dunkel_hintergrund": ("Hintergrund dunkel", "#13212a"),
@@ -857,9 +857,9 @@ def api_game_delete(r):
 
 
 def api_stats(r):
-    """Alle beendeten Spiele mit allen Würfen; ausgewertet wird im Browser mit denselben Regeln wie im Spiel."""
+    """Alle Spiele mit allen Würfen, auch laufende; ausgewertet wird im Browser mit denselben Regeln wie im Spiel."""
     with database() as con:
-        rows = con.execute(GAMES + "WHERE g.status <> 'open' ORDER BY g.id").fetchall()
+        rows = con.execute(GAMES + "ORDER BY g.id").fetchall()
     return {"games": [game_out(g, r.user) for g in rows]}
 
 
