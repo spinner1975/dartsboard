@@ -1,0 +1,57 @@
+#!/bin/sh
+# Dartsboard installieren oder aktualisieren (Debian, Ubuntu und andere Linux-Systeme mit systemd).
+# Aufruf als root im Projektordner:  sh deploy/install.sh
+# Erneuter Aufruf aktualisiert das Programm; Einstellungen und Daten bleiben erhalten.
+set -eu
+
+APP=/opt/dartsboard
+ENV_FILE=/etc/dartsboard.env
+UNIT=/etc/systemd/system/dartsboard.service
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+
+[ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen (z. B. mit sudo)." >&2; exit 1; }
+command -v systemctl >/dev/null || { echo "systemd wird benötigt." >&2; exit 1; }
+python3 -c 'import sys, sqlite3; sys.exit(sys.version_info < (3, 9))' 2>/dev/null \
+  || { echo "Python 3.9 oder neuer wird benötigt (Debian/Ubuntu: apt install python3)." >&2; exit 1; }
+[ -f "$SRC/server.py" ] && [ -d "$SRC/static" ] || { echo "server.py und static/ nicht gefunden in $SRC" >&2; exit 1; }
+
+id dartsboard >/dev/null 2>&1 \
+  || useradd --system --home-dir /var/lib/dartsboard --shell /usr/sbin/nologin dartsboard
+
+# Programm: gehört root, der Dienst darf es nur lesen
+install -d -m 755 "$APP" "$APP/static"
+install -m 644 "$SRC/server.py" "$APP/server.py"
+install -m 644 "$SRC"/static/* "$APP/static/"
+
+if [ ! -f "$ENV_FILE" ]; then
+  install -m 644 "$SRC/deploy/dartsboard.env" "$ENV_FILE"
+  NEU=1
+else
+  NEU=0
+fi
+install -m 644 "$SRC/deploy/dartsboard.service" "$UNIT"
+install -m 755 "$SRC/deploy/dartsboard-admin" /usr/local/sbin/dartsboard-admin
+
+systemctl daemon-reload
+systemctl enable dartsboard >/dev/null 2>&1
+systemctl restart dartsboard
+
+. "$ENV_FILE"
+i=0
+until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT}/api/state', timeout=2)" 2>/dev/null; do
+  i=$((i + 1))
+  if [ "$i" -ge 15 ]; then
+    echo "Der Dienst antwortet nicht. Protokoll: journalctl -u dartsboard -n 50" >&2
+    exit 1
+  fi
+  sleep 1
+done
+echo "Dartsboard läuft auf ${BIND}:${PORT}."
+
+if [ "$NEU" = 1 ]; then
+  echo
+  echo "Einstellungen anpassen: $ENV_FILE (danach: systemctl restart dartsboard)"
+  echo "Ersten Admin einrichten: Diesen Link im Browser öffnen (7 Tage gültig, nur einmal):"
+  dartsboard-admin admin-link
+  [ -n "${PUBLIC_URL:-}" ] || echo "(<server> durch die Adresse ersetzen, unter der die Seite erreichbar ist.)"
+fi

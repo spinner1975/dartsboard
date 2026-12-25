@@ -1,0 +1,10 @@
+#!/bin/sh
+# Verwaltungsbefehle für Dartsboard (als root):
+#   dartsboard-admin admin-link              Einladung für einen neuen Admin
+#   dartsboard-admin reset-link BENUTZERNAME  Link für ein neues Passwort
+set -eu
+set -a
+. /etc/dartsboard.env
+set +a
+export DATA_DIR="${DATA_DIR:-/var/lib/dartsboard}"
+exec runuser -u dartsboard -- /usr/bin/python3 -I /opt/dartsboard/server.py "$@"

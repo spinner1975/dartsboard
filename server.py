@@ -1,0 +1,1286 @@
+#!/usr/bin/env python3
+"""Dartsboard: Darts-Punkte zählen und auswerten (nur Python-Standardbibliothek).
+
+Start:              server.py
+Admin-Link:         server.py admin-link               (Einladung für einen neuen Admin)
+Passwort vergessen: server.py reset-link BENUTZERNAME
+
+Konten (users) melden sich an, Spieler (players) werfen. Ein Konto hat genau einen eigenen Spieler,
+weitere Spieler brauchen kein Konto. Ein Spiel speichert nur Einstellungen und die Liste der Ereignisse
+(Würfe, Spielerwechsel). Punkte, Sieger und Statistik berechnet static/engine.js daraus immer neu.
+"""
+import base64
+import contextlib
+import gzip
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+BIND = os.environ.get("BIND", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "3008"))
+# systemd setzt STATE_DIRECTORY, wenn die Unit StateDirectory= nutzt
+DATA_DIR = os.environ.get("DATA_DIR") or os.environ.get("STATE_DIRECTORY") or "/var/lib/dartsboard"
+DB = os.path.join(DATA_DIR, "dartsboard.db")
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+# Adresse für Einladungslinks, z. B. https://darts.example.org. Leer: Adresse, die der Admin gerade nutzt.
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+TRUSTED_PROXIES = set(os.environ.get("TRUSTED_PROXIES", "").split())
+
+SESSION_DAYS = 90
+INVITE_DAYS = 7
+RESET_DAYS = 2
+REQUEST_DAYS = 30  # so lange bleibt eine unbearbeitete Anfrage gespeichert
+MAX_REQUESTS = 50
+COOKIE = "dartsboard"
+MAX_BODY = 262144
+MAX_EVENTS = 6000
+MODES = ("x01", "cricket", "shanghai", "clock", "fox")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+  password TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+  created INTEGER NOT NULL, inviter INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INTEGER NOT NULL);
+-- AUTOINCREMENT: Die Nummer eines gelöschten Spielers darf nie neu vergeben werden, sonst erbt der neue dessen Würfe.
+CREATE TABLE IF NOT EXISTS players(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS invites(
+  id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  player_id INTEGER REFERENCES players(id) ON DELETE CASCADE, expires INTEGER NOT NULL,
+  inviter INTEGER NOT NULL DEFAULT 0, created_by INTEGER);
+CREATE TABLE IF NOT EXISTS tournaments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, mode TEXT NOT NULL, config TEXT NOT NULL,
+  legs INTEGER NOT NULL, third INTEGER NOT NULL, doubles INTEGER NOT NULL DEFAULT 0, players TEXT NOT NULL, walkovers TEXT NOT NULL DEFAULT '{}',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS games(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT NOT NULL, config TEXT NOT NULL, events TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'open', result TEXT NOT NULL DEFAULT '{}', rev INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
+  tournament INTEGER REFERENCES tournaments(id) ON DELETE SET NULL, match TEXT);
+CREATE TABLE IF NOT EXISTS requests(
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+  password TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS games_status ON games(status, started);
+"""
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, **extra):
+        super().__init__(message)
+        self.status, self.message, self.extra = status, message, extra
+
+
+@contextlib.contextmanager
+def database(write=False):
+    con = sqlite3.connect(DB, timeout=10, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        # Schreibsperre vor dem Lesen: Sonst könnten zwei Geräte gleichzeitig denselben Spielstand überschreiben.
+        con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield con
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
+
+
+def init_db():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    con = sqlite3.connect(DB)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    for table in ("users", "invites"):  # Datenbanken aus der Zeit vor den Rollen
+        if "inviter" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN inviter INTEGER NOT NULL DEFAULT 0")
+    if "created_by" not in [c[1] for c in con.execute("PRAGMA table_info(invites)")]:
+        con.execute("ALTER TABLE invites ADD COLUMN created_by INTEGER")
+    if "match" not in [c[1] for c in con.execute("PRAGMA table_info(games)")]:  # aus der Zeit vor den Turnieren
+        con.execute("ALTER TABLE games ADD COLUMN tournament INTEGER REFERENCES tournaments(id) ON DELETE SET NULL")
+        con.execute("ALTER TABLE games ADD COLUMN match TEXT")
+    if "doubles" not in [c[1] for c in con.execute("PRAGMA table_info(tournaments)")]:  # aus der Zeit vor dem Doppel
+        con.execute("ALTER TABLE tournaments ADD COLUMN doubles INTEGER NOT NULL DEFAULT 0")
+    con.execute("CREATE INDEX IF NOT EXISTS games_tournament ON games(tournament)")
+    con.commit()
+    con.close()
+
+
+# ---------- Passwörter, Tokens, Anmeldeversuche ----------
+
+_scrypt_slots = threading.BoundedSemaphore(2)
+
+
+def _scrypt(password, salt):
+    with _scrypt_slots:
+        return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5, dklen=32)
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    return salt.hex() + "$" + _scrypt(password, salt).hex()
+
+
+def check_password(password, stored):
+    salt, digest = stored.split("$")
+    return hmac.compare_digest(_scrypt(password, bytes.fromhex(salt)), bytes.fromhex(digest))
+
+
+DUMMY_HASH = "00" * 16 + "$" + "00" * 32
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class Attempts:
+    """Zählt Fehlversuche je Schlüssel in einem Zeitfenster."""
+    WINDOW = 15 * 60
+
+    def __init__(self):
+        self.lock, self.data = threading.Lock(), {}
+
+    def hit(self, key, limit):
+        """Versuch vormerken; False, wenn das Limit erreicht ist."""
+        now = time.time()
+        with self.lock:
+            if len(self.data) > 5000:
+                self.data = {k: v for k, v in self.data.items() if v[-1] > now - self.WINDOW}
+            recent = [t for t in self.data.get(key, []) if t > now - self.WINDOW]
+            if len(recent) >= limit:
+                return False
+            self.data[key] = recent + [now]
+            return True
+
+    def clear_user(self, username):
+        """Alle Zähler eines Benutzernamens, egal von welcher Adresse."""
+        with self.lock:
+            for key in [k for k in self.data if k[:2] == ("user", username)]:
+                del self.data[key]
+
+
+attempts = Attempts()
+
+
+def audit(r, action, **details):
+    """Sicherheitsrelevantes Ereignis protokollieren (sichtbar mit journalctl -u dartsboard)."""
+    # Steuerzeichen und Zeilenumbrüche raus, sonst lassen sich Protokollzeilen fälschen
+    clean = lambda value: "".join(c if c.isprintable() else " " for c in str(value))
+    who = clean(r.user["username"]) if r.user else "-"
+    extra = "".join(f" {key}={clean(value)}" for key, value in details.items())
+    print(f"AUDIT ip={r.client_ip()} user={who} {action}{extra}", file=sys.stderr, flush=True)
+
+
+# ---------- Eingaben prüfen ----------
+
+def text(data, key, label, limit, required=True):
+    value = data.get(key, "")
+    if not isinstance(value, str):
+        raise ApiError(400, f"{label} ist ungültig.")
+    value = value.strip()
+    if required and not value:
+        raise ApiError(400, f"Bitte {label} angeben.")
+    if len(value) > limit:
+        raise ApiError(400, f"{label} darf höchstens {limit} Zeichen lang sein.")
+    return value
+
+
+def new_password(data, key="password"):
+    value = data.get(key)
+    if not isinstance(value, str) or len(value) < 10:
+        raise ApiError(400, "Das Passwort braucht mindestens 10 Zeichen.")
+    if len(value) > 200:
+        raise ApiError(400, "Das Passwort darf höchstens 200 Zeichen lang sein.")
+    return value
+
+
+def new_username(data):
+    username = text(data, "username", "Benutzername", 40)
+    if not re.fullmatch(r"[A-Za-z0-9ÄÖÜäöüß._-]{3,40}", username):
+        raise ApiError(400, "Benutzername: mindestens 3 Zeichen, nur Buchstaben, Ziffern, Punkt, _ und -.")
+    return username.lower()  # SQLite vergleicht Umlaute sonst nach Groß-/Kleinschreibung
+
+
+def not_the_password(username, password):
+    # Passwortmanager füllen gelegentlich das falsche Feld
+    if username == password.lower():
+        raise ApiError(400, "Im Feld Benutzername steht das Passwort. Bitte einen anderen Benutzernamen eintragen.")
+
+
+def ensure_username_free(con, username, own_id=0):
+    if con.execute("SELECT 1 FROM users WHERE username = ? AND id <> ?", (username, own_id)).fetchone():
+        raise ApiError(409, "Dieser Benutzername ist schon vergeben. Bitte einen anderen wählen.")
+
+
+def player_name(data, key="name"):
+    return re.sub(r"\s+", " ", text(data, key, "Name", 30))
+
+
+def ensure_player_name_free(con, name, own_id=0):
+    # In Python vergleichen: SQLite unterscheidet bei Umlauten zwischen Groß und Klein.
+    for row in con.execute("SELECT id, name FROM players"):
+        if row["id"] != own_id and row["name"].casefold() == name.casefold():
+            raise ApiError(409, f"Einen Spieler namens {row['name']} gibt es schon. Bitte einen anderen Namen wählen.")
+
+
+# ---------- Einladungen und Konten ----------
+
+def create_invite(con, name, role="user", user_id=None, player_id=None, creator=None):
+    token = secrets.token_urlsafe(32)
+    days = RESET_DAYS if user_id else INVITE_DAYS
+    con.execute("DELETE FROM invites WHERE expires < ?", (time.time(),))
+    if user_id:
+        con.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
+    con.execute("INSERT INTO invites(token, name, admin, inviter, user_id, player_id, expires, created_by) VALUES(?,?,?,?,?,?,?,?)",
+                (token_hash(token), name, *ROLES[role], user_id, player_id, int(time.time()) + days * 86400, creator))
+    # Im #-Teil der Adresse landet das Token nicht in Server- oder Proxy-Protokollen.
+    return {"path": f"/#einladung={token}", "base": PUBLIC_URL, "days": days, "name": name}
+
+
+def find_invite(con, data):
+    token = data.get("token")
+    row = isinstance(token, str) and con.execute(
+        "SELECT i.*, u.username FROM invites i LEFT JOIN users u ON u.id = i.user_id "
+        "WHERE i.token = ? AND i.expires > ?", (token_hash(token), time.time())).fetchone()
+    if not row:
+        raise ApiError(404, "Dieser Link ist abgelaufen oder wurde schon benutzt. Bitte beim Admin einen neuen anfordern.")
+    return row
+
+
+# Rolle -> (admin, inviter). Benutzer spielen und werten aus, "inviter" laden zusätzlich ein, Admins dürfen alles.
+ROLES = {"user": (0, 0), "inviter": (0, 1), "admin": (1, 0)}
+
+
+def role_of(row):
+    return "admin" if row["admin"] else "inviter" if row["inviter"] else "user"
+
+
+def wanted_role(r):
+    """Rolle aus der Anfrage. Eine andere Rolle als Benutzer vergibt nur ein Admin."""
+    role = r.data.get("role", "user")
+    if not isinstance(role, str) or role not in ROLES:
+        raise ApiError(400, "Diese Rolle gibt es nicht.")
+    if role != "user" and not r.user["admin"]:
+        raise ApiError(403, "Diese Rolle kann nur ein Admin vergeben.")
+    return role
+
+
+def may_invite(user):
+    return bool(user["admin"] or user["inviter"])
+
+
+# ---------- Farben und App-Symbol ----------
+
+# Farben der Seite. Zwischentöne und die Schriftfarbe auf farbigen Flächen berechnet static/theme.js.
+COLORS = {
+    "farbe": ("Hauptfarbe", "#0b5d45"),
+    "farbe_rot": ("Dartscheibe Rot", "#d6293f"),
+    "farbe_gruen": ("Dartscheibe Grün", "#11855c"),
+    "hell_hintergrund": ("Hintergrund hell", "#eef2f4"),
+    "hell_text": ("Schrift hell", "#14222b"),
+    "dunkel_hintergrund": ("Hintergrund dunkel", "#13212a"),
+    "dunkel_text": ("Schrift dunkel", "#edf3f5"),
+}
+MAX_ICON = 190_000  # Bytes
+
+
+def load_setting(con, key, default):
+    row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+
+def save_setting(con, key, value):
+    con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (key, json.dumps(value)))
+
+
+def load_colors(con):
+    return {**{key: color for key, (_, color) in COLORS.items()}, **load_setting(con, "farben", {})}
+
+
+def luminance(color):
+    """Relative Helligkeit einer Farbe "#rrggbb" (WCAG)."""
+    channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b):
+    dark, light = sorted((luminance(a), luminance(b)))
+    return (light + 0.05) / (dark + 0.05)
+
+
+def api_colors_save(r):
+    colors = {}
+    for key, (label, _) in COLORS.items():
+        value = r.data.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ApiError(400, f"{label}: bitte eine Farbe wie #0b5d45 angeben.")
+        colors[key] = value.lower()
+    for mode in ("hell", "dunkel"):
+        if contrast(colors[mode + "_text"], colors[mode + "_hintergrund"]) < 4.5:
+            raise ApiError(400, f"Schrift und Hintergrund sind sich in der Darstellung {mode.capitalize()} zu ähnlich, der Text wäre schlecht lesbar.")
+    with database(write=True) as con:
+        save_setting(con, "farben", colors)
+        result = {"colors": colors, "icon": missing_icon(con)}
+    audit(r, "farben_geaendert")
+    return result
+
+
+def icon_version(colors):
+    return hashlib.sha256("|".join(colors[key] for key in ("farbe", "farbe_rot", "farbe_gruen")).encode()).hexdigest()[:16]
+
+
+def missing_icon(con):
+    """Das App-Symbol muss ein PNG sein. Der Browser eines Admins zeichnet es, wenn hier eine Kennung kommt."""
+    version = icon_version(load_colors(con))
+    standard = icon_version({key: color for key, (_, color) in COLORS.items()})
+    return None if version in (standard, load_setting(con, "app_symbol", {}).get("version")) else version
+
+
+def api_icon_save(r):
+    try:
+        data = base64.b64decode(r.data.get("data") or "", validate=True)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Das App-Symbol ist ungültig.") from None
+    if len(data) > MAX_ICON or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ApiError(400, "Das App-Symbol ist ungültig.")
+    with database(write=True) as con:
+        version = r.data.get("version")
+        if version != icon_version(load_colors(con)):
+            raise ApiError(409, "Die Farben wurden inzwischen geändert.")
+        save_setting(con, "app_symbol", {"version": version, "data": base64.b64encode(data).decode()})
+    return {}
+
+
+def in_colors(path, body):
+    """Symbole und App-Beschreibung in den eingestellten Farben ausliefern."""
+    with database() as con:
+        colors, stored = load_colors(con), load_setting(con, "app_symbol", {})
+    version = icon_version(colors)
+    own = stored.get("version") == version
+    if path == "/icon.svg":
+        swap = {COLORS[key][1]: colors[key] for key in ("farbe", "farbe_rot", "farbe_gruen")}
+        return re.sub("|".join(swap), lambda m: swap[m[0]], body.decode()).encode()
+    if path == "/app-icon.png":
+        return base64.b64decode(stored["data"]) if own else body
+    manifest = json.loads(body)
+    manifest.update(theme_color=colors["farbe"], background_color=colors["hell_hintergrund"])
+    for icon in manifest["icons"]:  # neue Adresse, damit das Handy das neue Symbol holt
+        icon["src"] += f"?v={version if own or icon['src'].endswith('.svg') else 'standard'}"
+    return json.dumps(manifest, ensure_ascii=False).encode()
+
+
+def api_state(r):
+    with database() as con:
+        colors = load_colors(con)
+        icon = missing_icon(con) if r.user and r.user["admin"] else None
+    if not r.user:
+        return {"user": None, "colors": colors}
+    u = r.user
+    with database() as con:
+        own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
+        return {"user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
+                         "inviter": may_invite(u), "player": own["id"] if own else None}, "players": list_players(con, u),
+                "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon}
+
+
+def api_login(r):
+    username = text(r.data, "username", "Benutzername", 40)
+    password = r.data.get("password")
+    if not isinstance(password, str) or not password or len(password) > 200:
+        raise ApiError(400, "Bitte Passwort angeben.")
+    # Eng je Konto und Adresse, damit ein Fremder niemanden aussperrt; weit je Konto gegen verteiltes Raten.
+    ip, name = r.client_ip(), username.lower()
+    if not (attempts.hit(("ip", ip), 30) and attempts.hit(("user", name, ip), 10) and attempts.hit(("user", name), 100)):
+        audit(r, "login_gesperrt", ziel=username)
+        raise ApiError(429, "Zu viele Anmeldeversuche. Bitte in 15 Minuten noch einmal probieren.")
+    with database() as con:
+        user = con.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        waiting = None if user else con.execute("SELECT * FROM requests WHERE username = ?", (username,)).fetchone()
+    ok = check_password(password, (user or waiting)["password"] if user or waiting else DUMMY_HASH)
+    if ok and waiting:  # nur mit richtigem Passwort, sonst wäre die Anfrage für andere erkennbar
+        raise ApiError(403, "Deine Anfrage ist noch nicht freigegeben. Bitte später noch einmal probieren.")
+    if not (ok and user and user["active"]):
+        audit(r, "login_fehlgeschlagen", ziel=username)
+        raise ApiError(401, "Benutzername oder Passwort stimmt nicht.")
+    attempts.clear_user(name)
+    with database(write=True) as con:
+        r.start_session(con, user["id"])
+    audit(r, "login_erfolgreich", ziel=username)
+    return {}
+
+
+def api_logout(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM sessions WHERE token = ?", (r.session,))
+    r.set_cookie("", 0)
+    return {}
+
+
+def api_account(r):
+    """Eigenen Namen, Benutzernamen und (wenn ausgefüllt) das Passwort ändern."""
+    name = player_name(r.data)
+    username = new_username(r.data)
+    current = r.data.get("current")
+    if not attempts.hit(("pw", r.user["id"]), 10):
+        audit(r, "konto_gesperrt")
+        raise ApiError(429, "Zu viele Versuche. Bitte in 15 Minuten noch einmal probieren.")
+    if not isinstance(current, str) or len(current) > 200 or not check_password(current, r.user["password"]):
+        audit(r, "konto_falsches_passwort")
+        raise ApiError(400, "Das bisherige Passwort stimmt nicht.")
+    password = new_password(r.data) if r.data.get("password") else None
+    not_the_password(username, password or current)
+    hashed = hash_password(password) if password else None
+    with database(write=True) as con:
+        ensure_username_free(con, username, r.user["id"])
+        con.execute("UPDATE users SET name = ?, username = ? WHERE id = ?", (name, username, r.user["id"]))
+        own = con.execute("SELECT id FROM players WHERE user_id = ?", (r.user["id"],)).fetchone()
+        if own:
+            ensure_player_name_free(con, name, own["id"])
+            con.execute("UPDATE players SET name = ? WHERE id = ?", (name, own["id"]))
+        if hashed:
+            con.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, r.user["id"]))
+            con.execute("DELETE FROM sessions WHERE user_id = ? AND token <> ?", (r.user["id"], r.session))
+    audit(r, "konto_geaendert", neuer_benutzername=username, passwort_geaendert=bool(hashed))
+    return {}
+
+
+def api_invite_check(r):
+    with database() as con:
+        row = find_invite(con, r.data)
+        return {"name": row["name"], "username": row["username"], "reset": bool(row["user_id"])}
+
+
+def api_invite_accept(r):
+    with database() as con:
+        find_invite(con, r.data)  # erst prüfen, dann das teure Hashen
+    hashed = hash_password(new_password(r.data))
+    with database(write=True) as con:
+        row = find_invite(con, r.data)
+        if row["user_id"]:
+            user_id = row["user_id"]
+            con.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, user_id))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            attempts.clear_user(row["username"].lower())
+            audit(r, "passwort_per_link_gesetzt", ziel=row["username"])
+        else:
+            name = player_name(r.data)
+            username = new_username(r.data)
+            not_the_password(username, r.data["password"])
+            ensure_username_free(con, username)
+            linked = row["player_id"] and con.execute(
+                "SELECT id FROM players WHERE id = ? AND user_id IS NULL", (row["player_id"],)).fetchone()
+            ensure_player_name_free(con, name, linked["id"] if linked else 0)
+            user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
+                                  (username, name, hashed, *ROLES[role_of(row)], int(time.time()))).lastrowid
+            if linked:  # bisherige Würfe gehören jetzt zu diesem Konto
+                con.execute("UPDATE players SET user_id = ?, name = ? WHERE id = ?", (user_id, name, linked["id"]))
+            else:
+                con.execute("INSERT INTO players(name, user_id, created_by, created) VALUES(?,?,?,?)",
+                            (name, user_id, user_id, int(time.time())))
+            audit(r, "konto_per_einladung_erstellt", ziel=username, rolle=role_of(row))
+        con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
+        active = con.execute("SELECT active FROM users WHERE id = ?", (user_id,)).fetchone()["active"]
+        if active:
+            r.start_session(con, user_id)
+    return {}
+
+
+# ---------- Zugang per QR-Code anfragen, der Admin gibt frei ----------
+
+def request_key(con):
+    """Schlüssel im QR-Code oder None, wenn Anfragen abgeschaltet sind. Liegt im Klartext vor,
+    damit der Admin den Code erneut drucken kann. Er erlaubt nur eine Anfrage, keinen Zugang."""
+    row = con.execute("SELECT value FROM settings WHERE key = 'anfrage_schluessel'").fetchone()
+    return row and row["value"]
+
+
+def check_request_key(con, data):
+    key, given = request_key(con), data.get("token")
+    if not key or not isinstance(given, str) or not hmac.compare_digest(key.encode(), given.encode()):
+        raise ApiError(404, "Dieser QR-Code gilt nicht mehr. Bitte beim Admin nachfragen.")
+
+
+def open_requests(con):
+    return con.execute("SELECT id, name, created FROM requests WHERE created > ? ORDER BY created",
+                       (time.time() - REQUEST_DAYS * 86400,)).fetchall()
+
+
+def api_request_check(r):
+    with database() as con:
+        check_request_key(con, r.data)
+    return {}
+
+
+def api_request(r):
+    with database() as con:
+        check_request_key(con, r.data)  # erst prüfen, dann das teure Hashen
+    name, username, password = player_name(r.data), new_username(r.data), new_password(r.data)
+    not_the_password(username, password)
+    if not attempts.hit(("anfrage", r.client_ip()), 10):
+        raise ApiError(429, "Zu viele Anfragen. Bitte in 15 Minuten noch einmal probieren.")
+    hashed = hash_password(password)
+    with database(write=True) as con:
+        check_request_key(con, r.data)
+        con.execute("DELETE FROM requests WHERE created <= ?", (time.time() - REQUEST_DAYS * 86400,))
+        if len(open_requests(con)) >= MAX_REQUESTS:
+            raise ApiError(429, "Zurzeit sind zu viele Anfragen offen. Bitte beim Admin melden.")
+        ensure_username_free(con, username)
+        if con.execute("SELECT 1 FROM requests WHERE username = ?", (username,)).fetchone():
+            raise ApiError(409, "Dieser Benutzername ist schon vergeben. Bitte einen anderen wählen.")
+        con.execute("INSERT INTO requests(username, name, password, created) VALUES(?,?,?,?)",
+                    (username, name, hashed, int(time.time())))
+    audit(r, "zugang_angefragt", ziel=username)
+    return {}
+
+
+def find_request(con, r):
+    row = con.execute("SELECT * FROM requests WHERE id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Diese Anfrage gibt es nicht mehr.")
+    return row
+
+
+def api_request_approve(r):
+    """Freigeben; mit "player" übernimmt der Zugang einen vorhandenen Spieler samt seinen Würfen."""
+    player, role = r.data.get("player"), wanted_role(r)
+    with database(write=True) as con:
+        row = find_request(con, r)
+        if con.execute("SELECT 1 FROM users WHERE username = ?", (row["username"],)).fetchone():
+            raise ApiError(409, "Der gewünschte Benutzername ist inzwischen vergeben. Bitte ablehnen und neu anfragen lassen.")
+        name = row["name"]
+        if player is not None:
+            name = free_player(con, r, player)["name"]
+        else:
+            ensure_player_name_free(con, name)
+        user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
+                              (row["username"], name, row["password"], *ROLES[role], int(time.time()))).lastrowid
+        if player is not None:
+            con.execute("UPDATE players SET user_id = ? WHERE id = ?", (user_id, player))
+        else:
+            con.execute("INSERT INTO players(name, user_id, created_by, created) VALUES(?,?,?,?)",
+                        (name, user_id, user_id, int(time.time())))
+        con.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
+    audit(r, "anfrage_freigegeben", ziel=row["username"], rolle=role)
+    return {"name": name}
+
+
+def api_request_reject(r):
+    with database(write=True) as con:
+        row = find_request(con, r)
+        con.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
+    audit(r, "anfrage_abgelehnt", ziel=row["username"])
+    return {}
+
+
+def api_request_key_new(r):
+    """Einschalten oder neuen QR-Code erzeugen; der bisherige gilt dann nicht mehr."""
+    with database(write=True) as con:
+        con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('anfrage_schluessel', ?)", (secrets.token_urlsafe(16),))
+    audit(r, "anfrage_code_erzeugt")
+    return {}
+
+
+def api_request_key_off(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM settings WHERE key = 'anfrage_schluessel'")
+    audit(r, "anfrage_code_abgeschaltet")
+    return {}
+
+
+# ---------- Spieler ----------
+
+def list_players(con, user):
+    return [{"id": p["id"], "name": p["name"], "account": p["user_id"] is not None,
+             "mine": bool(user["admin"]) or p["user_id"] == user["id"] or p["user_id"] is None and p["created_by"] == user["id"]}
+            for p in con.execute("SELECT * FROM players ORDER BY name COLLATE NOCASE")]
+
+
+def own_player(con, r):
+    """Ändern und löschen darf, wer den Spieler angelegt hat, wem er gehört, und jeder Admin."""
+    row = con.execute("SELECT * FROM players WHERE id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Diesen Spieler gibt es nicht mehr.")
+    if not next(p for p in list_players(con, r.user) if p["id"] == r.arg)["mine"]:
+        raise ApiError(403, "Das darf nur, wer den Spieler angelegt hat, oder ein Admin.")
+    return row
+
+
+def api_player_create(r):
+    name = player_name(r.data)
+    with database(write=True) as con:
+        ensure_player_name_free(con, name)
+        if con.execute("SELECT count(*) FROM players").fetchone()[0] >= 500:
+            raise ApiError(400, "Mehr als 500 Spieler sind nicht möglich.")
+        new = con.execute("INSERT INTO players(name, created_by, created) VALUES(?,?,?)",
+                          (name, r.user["id"], int(time.time()))).lastrowid
+        return {"id": new, "players": list_players(con, r.user)}
+
+
+def api_player_update(r):
+    name = player_name(r.data)
+    with database(write=True) as con:
+        row = own_player(con, r)
+        ensure_player_name_free(con, name, row["id"])
+        con.execute("UPDATE players SET name = ? WHERE id = ?", (name, row["id"]))
+        if row["user_id"]:
+            con.execute("UPDATE users SET name = ? WHERE id = ?", (name, row["user_id"]))
+        return {"players": list_players(con, r.user)}
+
+
+def api_player_delete(r):
+    with database(write=True) as con:
+        row = own_player(con, r)
+        if row["user_id"]:
+            raise ApiError(400, "Dieser Spieler hat einen eigenen Zugang. Ein Admin muss zuerst den Zugang löschen.")
+        for g in con.execute("SELECT config, events FROM games WHERE status = 'open'"):
+            if row["id"] in game_players(json.loads(g["config"]), json.loads(g["events"])):
+                raise ApiError(409, "Dieser Spieler steht in einem laufenden Spiel. Bitte das Spiel zuerst beenden.")
+        con.execute("DELETE FROM players WHERE id = ?", (row["id"],))
+        audit(r, "spieler_geloescht", id=row["id"])
+        return {"players": list_players(con, r.user)}
+
+
+# ---------- Spiele ----------
+
+DART = re.compile(r"M|[SDT](?:[1-9]|1[0-9]|20)|[SD]25")
+TOTAL = re.compile(r"=(\d{1,3})(?:/[123])?")  # Summe einer Aufnahme, bei Checkout mit Zahl der Darts
+
+
+def is_id(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**53
+
+
+def is_ids(value, most=16):
+    return isinstance(value, list) and len(value) <= most and all(map(is_id, value)) and len(set(value)) == len(value)
+
+
+def check_event(e):
+    if isinstance(e, str):
+        total = TOTAL.fullmatch(e)
+        return bool(DART.fullmatch(e)) or bool(total) and int(total[1]) <= 180
+    if not isinstance(e, dict):
+        return False
+    if e.get("t") == "add":
+        return set(e) == {"t", "p"} and is_id(e["p"])
+    if e.get("t") == "rm":
+        return set(e) == {"t", "p"} and is_id(e["p"])
+    return e.get("t") == "order" and set(e) == {"t", "o"} and is_ids(e["o"])
+
+
+def check_config(mode, c):
+    """Nur bekannte Einstellungen übernehmen."""
+    if mode not in MODES or not isinstance(c, dict) or not is_ids(c.get("players")) or not c["players"]:
+        raise ApiError(400, "Bitte Spielart und mindestens einen Spieler auswählen.")
+
+    def pick(key, allowed):
+        value = c.get(key)
+        # Typ mitprüfen: In Python ist True == 1
+        if not any(type(value) is type(a) and value == a for a in allowed):
+            raise ApiError(400, "Eine Einstellung des Spiels ist ungültig.")
+        return value
+
+    out = {"players": c["players"]}
+    if mode == "x01":
+        out.update(start=pick("start", (301, 501, 701, 1001)), out=pick("out", ("single", "double", "master")),
+                   **{"in": pick("in", ("single", "double"))})
+    elif mode == "cricket":
+        numbers = c.get("numbers")
+        if (not is_ids(numbers, 7) or len(numbers) != 7 or 25 not in numbers
+                or not all(n == 25 or n <= 20 for n in numbers)):
+            raise ApiError(400, "Cricket braucht sechs verschiedene Zahlen von 1 bis 20 und das Bull.")
+        out.update(numbers=numbers, random=pick("random", (True, False)))
+    elif mode == "shanghai":
+        out.update(rounds=pick("rounds", (7, 10, 20)))
+    elif mode == "clock":
+        out.update(rule=pick("rule", ("any", "jump", "double", "triple")), bull=pick("bull", (True, False)))
+    else:
+        out.update(fox=pick("fox", c["players"]), hits=pick("hits", (1, 2)), lead=pick("lead", (2, 3, 4)))
+        if len(c["players"]) < 2:
+            raise ApiError(400, "Für die Fuchsjagd braucht es einen Fuchs und mindestens einen Jäger.")
+    return out
+
+
+def game_players(config, events):
+    ids = list(config["players"])
+    for e in events:
+        if isinstance(e, dict) and e["t"] == "add" and e["p"] not in ids:
+            ids.append(e["p"])
+    return ids
+
+
+def ensure_players(con, ids):
+    known = {row[0] for row in con.execute("SELECT id FROM players")}
+    if not set(ids) <= known:
+        raise ApiError(409, "Einer der Spieler wurde inzwischen gelöscht. Bitte die Seite neu laden.")
+
+
+GAMES = "SELECT g.*, t.name AS tournament_name FROM games g LEFT JOIN tournaments t ON t.id = g.tournament "
+
+
+def owns_game(g, user):
+    """Abbrechen und löschen darf, wer das Spiel angelegt hat, und jeder Admin. Mitschreiben dürfen alle."""
+    return bool(user["admin"]) or g["created_by"] == user["id"]
+
+
+def game_out(g, user, events=True):
+    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match")}
+    out["config"], out["result"] = json.loads(g["config"]), json.loads(g["result"])
+    out["mine"] = owns_game(g, user)
+    if events:
+        out["events"] = json.loads(g["events"])
+    return out
+
+
+def find_game(con, r):
+    row = con.execute(GAMES + "WHERE g.id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Dieses Spiel gibt es nicht mehr.")
+    return row
+
+
+def api_games(r):
+    """Laufende Spiele, dann eine Seite beendeter Spiele (before = Nummer des letzten schon gezeigten)."""
+    before = r.query.get("before", "")
+    before = int(before) if re.fullmatch(r"[0-9]{1,15}", before) else 2**53
+    with database() as con:
+        running = con.execute(GAMES + "WHERE g.status = 'open' ORDER BY g.updated DESC LIMIT 50").fetchall()
+        done = con.execute(GAMES + "WHERE g.status <> 'open' AND g.id < ? ORDER BY g.id DESC LIMIT 31",
+                           (before,)).fetchall()
+    return {"open": [game_out(g, r.user) for g in running], "done": [game_out(g, r.user, False) for g in done[:30]],
+            "more": len(done) > 30}
+
+
+def api_game_create(r):
+    mode = r.data.get("mode")
+    config = check_config(mode, r.data.get("config"))
+    now = int(time.time())
+    tournament, match = r.data.get("tournament"), r.data.get("match")
+    with database(write=True) as con:
+        ensure_players(con, config["players"])
+        if tournament is not None:
+            t = is_id(tournament) and con.execute("SELECT * FROM tournaments WHERE id = ?", (tournament,)).fetchone()
+            if not t:
+                raise ApiError(404, "Dieses Turnier gibt es nicht mehr.")
+            teams = [team for team in tournament_teams(t) if set(team) & set(config["players"])]
+            if (not isinstance(match, str) or not MATCH.fullmatch(match) or mode != t["mode"] or len(teams) != 2
+                    or sorted(config["players"]) != sorted(teams[0] + teams[1])):
+                raise ApiError(400, "Diese Paarung gehört nicht zum Turnier.")
+            # Tippen zwei Geräte gleichzeitig auf "Spiel starten", landen beide im selben Spiel.
+            for g in con.execute("SELECT id, config FROM games WHERE tournament = ? AND match = ? AND status = 'open'", (tournament, match)):
+                if set(json.loads(g["config"])["players"]) == set(config["players"]):
+                    return {"id": g["id"]}
+            if t["doubles"]:
+                config["teams"] = teams
+        else:
+            match = None
+        new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match) VALUES(?,?,?,?,?,?,?)",
+                          (mode, json.dumps(config), r.user["id"], now, now, tournament, match)).lastrowid
+    return {"id": new}
+
+
+def api_game_get(r):
+    with database() as con:
+        g = find_game(con, r)
+    if r.query.get("rev") == str(g["rev"]):
+        return {"rev": g["rev"], "same": True}
+    return game_out(g, r.user)
+
+
+def check_result(value):
+    """Kurzfassung für den Verlauf: Sieger und je Spieler ein Ergebnis."""
+    if not isinstance(value, dict) or not is_ids(value.get("winners", [])):
+        raise ApiError(400, "Ungültiges Ergebnis.")
+    rows = value.get("rows", [])
+    if (not isinstance(rows, list) or len(rows) > 32 or not all(
+            isinstance(x, dict) and is_id(x.get("p")) and isinstance(x.get("v"), str) and len(x["v"]) <= 40 for x in rows)):
+        raise ApiError(400, "Ungültiges Ergebnis.")
+    return {"winners": value.get("winners", []), "rows": [{"p": x["p"], "v": x["v"]} for x in rows]}
+
+
+def api_game_save(r):
+    """Ganzen Verlauf speichern. "rev" verhindert, dass zwei Geräte sich gegenseitig Würfe überschreiben."""
+    events, status = r.data.get("events"), r.data.get("status")
+    if not isinstance(events, list) or len(events) > MAX_EVENTS or not all(map(check_event, events)):
+        raise ApiError(400, "Ungültiger Wurf.")
+    if status not in ("open", "done", "aborted"):
+        raise ApiError(400, "Ungültiger Spielstand.")
+    result = check_result(r.data.get("result", {}))
+    with database(write=True) as con:
+        g = find_game(con, r)
+        if r.data.get("rev") != g["rev"]:
+            raise ApiError(409, "Das Spiel lief auf einem anderen Gerät weiter. Bitte den letzten Wurf prüfen.", game=game_out(g, r.user))
+        # Gilt in beide Richtungen: Sonst könnte jeder ein abgebrochenes Spiel wieder öffnen.
+        if (status == "aborted") != (g["status"] == "aborted") and not owns_game(g, r.user):
+            raise ApiError(403, "Abbrechen oder wieder öffnen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
+        if g["status"] != "open" and not owns_game(g, r.user):
+            raise ApiError(403, "Ein beendetes Spiel ändert nur noch, wer es angelegt hat, oder ein Admin.")
+        if g["tournament"] and any(isinstance(e, dict) for e in events):
+            raise ApiError(400, "In einem Turnierspiel bleiben die Spieler fest.")
+        config = json.loads(g["config"])
+        before = game_players(config, json.loads(g["events"]))
+        ensure_players(con, set(game_players(config, events)) - set(before))
+        con.execute("UPDATE games SET events = ?, status = ?, result = ?, rev = rev + 1, updated = ? WHERE id = ?",
+                    (json.dumps(events, separators=(",", ":")), status, json.dumps(result), int(time.time()), g["id"]))
+    if g["status"] != "open":
+        audit(r, "beendetes_spiel_geaendert", id=g["id"], stand=status)
+    return {"rev": g["rev"] + 1}
+
+
+def api_game_delete(r):
+    with database(write=True) as con:
+        g = find_game(con, r)
+        if not owns_game(g, r.user):
+            raise ApiError(403, "Löschen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
+        con.execute("DELETE FROM games WHERE id = ?", (g["id"],))
+    audit(r, "spiel_geloescht", id=r.arg)
+    return {}
+
+
+def api_stats(r):
+    """Alle beendeten Spiele mit allen Würfen; ausgewertet wird im Browser mit denselben Regeln wie im Spiel."""
+    with database() as con:
+        rows = con.execute(GAMES + "WHERE g.status <> 'open' ORDER BY g.id").fetchall()
+    return {"games": [game_out(g, r.user) for g in rows]}
+
+
+# ---------- Turniere ----------
+# Den Turnierplan rechnet static/tournament.js aus Teilnehmern und gespielten Legs. Der Server speichert nur beides.
+
+MATCH = re.compile(r"k[0-4]-[0-9]{1,2}|p3|l[0-9]{1,15}-[0-9]{1,15}")
+
+
+def tournament_teams(t):
+    """Im Doppel bilden je zwei Spieler hintereinander ein Team, im Einzel steht jeder für sich."""
+    ids, size = json.loads(t["players"]), 2 if t["doubles"] else 1
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
+
+
+def find_tournament(con, r):
+    row = con.execute("SELECT * FROM tournaments WHERE id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Dieses Turnier gibt es nicht mehr.")
+    return row
+
+
+def tournament_out(con, t, user):
+    out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "created")}
+    out.update(third=bool(t["third"]), doubles=bool(t["doubles"]), config=json.loads(t["config"]), players=json.loads(t["players"]),
+               walkovers=json.loads(t["walkovers"]), mine=bool(user["admin"]) or t["created_by"] == user["id"])
+    out["games"] = [{"id": g["id"], "match": g["match"], "status": g["status"], "players": json.loads(g["config"])["players"],
+                     "winners": json.loads(g["result"]).get("winners", [])}
+                    for g in con.execute("SELECT * FROM games WHERE tournament = ? ORDER BY id", (t["id"],))]
+    return out
+
+
+def api_tournaments(r):
+    with database() as con:
+        return {"tournaments": [tournament_out(con, t, r.user) for t in
+                                con.execute("SELECT * FROM tournaments ORDER BY id DESC LIMIT 100").fetchall()]}
+
+
+def api_tournament_get(r):
+    with database() as con:
+        return tournament_out(con, find_tournament(con, r), r.user)
+
+
+def api_tournament_create(r):
+    name, kind, mode, players = text(r.data, "name", "Name", 60), r.data.get("kind"), r.data.get("mode"), r.data.get("players")
+    if kind not in ("ko", "league") or mode not in ("x01", "cricket"):
+        raise ApiError(400, "Bitte Turnierart und Spiel auswählen.")
+    most, doubles = 32 if kind == "ko" else 16, r.data.get("doubles") is True
+    if doubles and (not is_ids(players, 2 * most) or len(players) < 4 or len(players) % 2):
+        raise ApiError(400, f"Ein Doppel braucht 2 bis {most} Teams mit je zwei Spielern.")
+    if not doubles and (not is_ids(players, most) or len(players) < 2):
+        raise ApiError(400, f"Ein Turnier braucht 2 bis {most} Spieler.")
+    legs = r.data.get("legs")
+    if not is_id(legs) or legs > 5:
+        raise ApiError(400, "Bitte 1 bis 5 Gewinnlegs wählen.")
+    config = r.data.get("config")
+    config = check_config(mode, {**config, "players": players[:2]} if isinstance(config, dict) else None)
+    del config["players"]
+    with database(write=True) as con:
+        ensure_players(con, players)
+        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, players, created_by, created) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles),
+                           json.dumps(players), r.user["id"], int(time.time()))).lastrowid
+    return {"id": new}
+
+
+def api_walkover(r):
+    """Kampflosen Sieg eintragen oder mit winner = null zurücknehmen."""
+    match, winner = r.data.get("match"), r.data.get("winner")
+    if not isinstance(match, str) or not MATCH.fullmatch(match):
+        raise ApiError(400, "Diese Paarung gibt es nicht.")
+    with database(write=True) as con:
+        t = find_tournament(con, r)
+        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+            raise ApiError(403, "Kampflos werten darf nur, wer das Turnier angelegt hat, oder ein Admin.")
+        walkovers = json.loads(t["walkovers"])
+        walkovers.pop(match, None)
+        if winner is not None:
+            if winner not in json.loads(t["players"]):
+                raise ApiError(400, "Dieser Spieler ist nicht im Turnier.")
+            walkovers[match] = winner
+        con.execute("UPDATE tournaments SET walkovers = ? WHERE id = ?", (json.dumps(walkovers), t["id"]))
+        return tournament_out(con, find_tournament(con, r), r.user)
+
+
+def api_tournament_delete(r):
+    """Turnier löschen; seine Spiele bleiben für die Statistik erhalten."""
+    with database(write=True) as con:
+        t = find_tournament(con, r)
+        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+            raise ApiError(403, "Löschen darf nur, wer das Turnier angelegt hat, oder ein Admin.")
+        con.execute("DELETE FROM tournaments WHERE id = ?", (t["id"],))
+    audit(r, "turnier_geloescht", id=r.arg)
+    return {}
+
+
+# ---------- Verwaltung ----------
+
+def api_admin(r):
+    """Zugänge sieht nur der Admin, offene Einladungen jeder, der einladen darf."""
+    with database() as con:
+        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "own": u["id"] == r.user["id"]}
+                 for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
+        invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
+                    "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
+                   con.execute("SELECT * FROM invites WHERE user_id IS NULL AND expires > ? AND admin + inviter <= ? ORDER BY id",
+                               (time.time(), r.user["admin"]))]
+        requests, key = [dict(q) for q in open_requests(con)], request_key(con)
+    link = {"path": f"/#anfrage={key}", "base": PUBLIC_URL} if key else None
+    return {"users": users, "invites": invites, "requests": requests, "request_link": link}
+
+
+def free_player(con, r, player):
+    """Spieler ohne Zugang, den dieser Benutzer einem Zugang zuordnen darf."""
+    row = is_id(player) and con.execute("SELECT * FROM players WHERE id = ? AND user_id IS NULL", (player,)).fetchone()
+    if not row:
+        raise ApiError(400, "Dieser Spieler hat schon einen Zugang oder wurde gelöscht.")
+    if not r.user["admin"] and row["created_by"] != r.user["id"]:
+        raise ApiError(403, "Diesen Spieler kann nur zuordnen, wer ihn angelegt hat, oder ein Admin.")
+    return row
+
+
+def open_invite(con, r):
+    row = con.execute("SELECT * FROM invites WHERE id = ? AND user_id IS NULL", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Diese Einladung gibt es nicht mehr.")
+    if role_of(row) != "user" and not r.user["admin"]:
+        raise ApiError(403, "Das darf nur der Admin.")
+    if not r.user["admin"] and row["created_by"] != r.user["id"]:
+        raise ApiError(403, "Das darf nur, wer die Einladung erstellt hat, oder ein Admin.")
+    return row
+
+
+def api_invite_create(r):
+    role, player = wanted_role(r), r.data.get("player")
+    with database(write=True) as con:
+        if player is not None:
+            name = free_player(con, r, player)["name"]
+        else:
+            name = player_name(r.data)
+            ensure_player_name_free(con, name)
+        link = create_invite(con, name, role, player_id=player, creator=r.user["id"])
+    audit(r, "einladung_erstellt", name=name, rolle=role)
+    return link
+
+
+def api_invite_renew(r):
+    """Offene Einladung durch einen neuen Link ersetzen; der alte gilt dann nicht mehr."""
+    with database(write=True) as con:
+        row = open_invite(con, r)
+        con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
+        link = create_invite(con, row["name"], role_of(row), player_id=row["player_id"], creator=r.user["id"])
+    audit(r, "einladung_erneuert", name=row["name"])
+    return link
+
+
+def api_invite_delete(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM invites WHERE id = ?", (open_invite(con, r)["id"],))
+    audit(r, "einladung_zurueckgezogen", id=r.arg)
+    return {}
+
+
+def other_user(con, r):
+    # Das eigene Konto ist hier tabu, damit immer mindestens ein Admin übrig bleibt.
+    if r.arg == r.user["id"]:
+        raise ApiError(400, "Das eigene Konto kann hier nicht geändert werden.")
+    row = con.execute("SELECT * FROM users WHERE id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Diesen Zugang gibt es nicht mehr.")
+    return row
+
+
+def drop_links_by(con, user_id):
+    """Wer Rechte verliert, darf sich nicht über früher erzeugte Links wieder Zugang verschaffen."""
+    con.execute("DELETE FROM invites WHERE created_by = ?", (user_id,))
+
+
+def api_user_update(r):
+    with database(write=True) as con:
+        user = other_user(con, r)
+        if "role" in r.data:
+            role = wanted_role(r)
+            rank = list(ROLES)  # aufsteigend: user, inviter, admin
+            if rank.index(role) < rank.index(role_of(user)):
+                drop_links_by(con, user["id"])
+            con.execute("UPDATE users SET admin = ?, inviter = ? WHERE id = ?", (*ROLES[role], user["id"]))
+            audit(r, "rolle_gesetzt", ziel=user["username"], rolle=role)
+        if isinstance(r.data.get("active"), bool):
+            con.execute("UPDATE users SET active = ? WHERE id = ?", (int(r.data["active"]), user["id"]))
+            audit(r, "active_gesetzt", ziel=user["username"], wert=r.data["active"])
+        if r.data.get("active") is False:
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+            con.execute("DELETE FROM invites WHERE user_id = ?", (user["id"],))
+            drop_links_by(con, user["id"])
+    return {}
+
+
+def api_user_delete(r):
+    """Zugang löschen; der Spieler und seine Würfe bleiben, bis man auch ihn löscht."""
+    with database(write=True) as con:
+        user = other_user(con, r)
+        drop_links_by(con, user["id"])
+        con.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    audit(r, "zugang_geloescht", ziel=user["username"])
+    return {}
+
+
+def api_user_reset(r):
+    with database(write=True) as con:
+        user = other_user(con, r)
+        link = create_invite(con, user["name"], user_id=user["id"], creator=r.user["id"])
+    audit(r, "anmeldelink_erstellt", ziel=user["username"])
+    return link
+
+
+# (Methode, Pfad, Funktion, wer darf: all, user, inviter, admin)
+ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
+    ("GET", r"/api/state", api_state, "all"),
+    ("POST", r"/api/login", api_login, "all"),
+    ("POST", r"/api/logout", api_logout, "user"),
+    ("POST", r"/api/account", api_account, "user"),
+    ("POST", r"/api/invite/check", api_invite_check, "all"),
+    ("POST", r"/api/invite/accept", api_invite_accept, "all"),
+    ("POST", r"/api/request/check", api_request_check, "all"),
+    ("POST", r"/api/request", api_request, "all"),
+    ("POST", r"/api/players", api_player_create, "user"),
+    ("PUT", r"/api/players/([0-9]{1,15})", api_player_update, "user"),
+    ("DELETE", r"/api/players/([0-9]{1,15})", api_player_delete, "user"),
+    ("GET", r"/api/games", api_games, "user"),
+    ("POST", r"/api/games", api_game_create, "user"),
+    ("GET", r"/api/games/([0-9]{1,15})", api_game_get, "user"),
+    ("PUT", r"/api/games/([0-9]{1,15})", api_game_save, "user"),
+    ("DELETE", r"/api/games/([0-9]{1,15})", api_game_delete, "user"),
+    ("GET", r"/api/stats", api_stats, "user"),
+    ("GET", r"/api/tournaments", api_tournaments, "user"),
+    ("POST", r"/api/tournaments", api_tournament_create, "user"),
+    ("GET", r"/api/tournaments/([0-9]{1,15})", api_tournament_get, "user"),
+    ("PUT", r"/api/tournaments/([0-9]{1,15})/walkover", api_walkover, "user"),
+    ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "user"),
+    ("GET", r"/api/admin", api_admin, "inviter"),
+    ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
+    ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
+    ("POST", r"/api/admin/request-key", api_request_key_new, "admin"),
+    ("DELETE", r"/api/admin/request-key", api_request_key_off, "admin"),
+    ("POST", r"/api/admin/requests/([0-9]{1,15})/approve", api_request_approve, "inviter"),
+    ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "inviter"),
+    ("POST", r"/api/admin/invites", api_invite_create, "inviter"),
+    ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "inviter"),
+    ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
+    ("PUT", r"/api/admin/users/([0-9]{1,15})", api_user_update, "admin"),
+    ("DELETE", r"/api/admin/users/([0-9]{1,15})", api_user_delete, "admin"),
+    ("POST", r"/api/admin/users/([0-9]{1,15})/reset", api_user_reset, "admin"),
+)]
+
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/board.js": ("board.js", "text/javascript; charset=utf-8"),
+    "/engine.js": ("engine.js", "text/javascript; charset=utf-8"),
+    "/tournament.js": ("tournament.js", "text/javascript; charset=utf-8"),
+    "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/stats.js": ("stats.js", "text/javascript; charset=utf-8"),
+    "/qr.js": ("qr.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/app-icon.png": ("app-icon.png", "image/png"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "dartsboard"
+    sys_version = ""
+    timeout = 20
+
+    def client_ip(self):
+        peer = self.client_address[0]
+        if peer in TRUSTED_PROXIES:
+            # von rechts: der letzte Eintrag, der nicht vom Proxy selbst stammt
+            for part in reversed(self.headers.get("X-Forwarded-For", "").split(",")):
+                try:
+                    ip = ipaddress.ip_address(part.strip())
+                except ValueError:
+                    continue
+                if not ip.is_loopback and str(ip) not in TRUSTED_PROXIES:
+                    return str(ip)
+        return peer
+
+    def set_cookie(self, value, max_age):
+        https = self.client_address[0] in TRUSTED_PROXIES and self.headers.get("X-Forwarded-Proto") == "https"
+        self.cookie = (f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax"
+                       + ("; Secure" if https else ""))
+
+    def start_session(self, con, user_id):
+        token = secrets.token_urlsafe(32)
+        con.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+        con.execute("INSERT INTO sessions VALUES(?,?,?)",
+                    (token_hash(token), user_id, int(time.time()) + SESSION_DAYS * 86400))
+        self.set_cookie(token, SESSION_DAYS * 86400)
+
+    def load_user(self):
+        self.user = self.session = None
+        match = re.search(rf"(?:^|;\s*){COOKIE}=([\w-]+)", self.headers.get("Cookie", ""))
+        if match:
+            self.session = token_hash(match[1])
+            with database() as con:
+                self.user = con.execute("SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
+                                        "WHERE s.token = ? AND s.expires > ? AND u.active = 1",
+                                        (self.session, time.time())).fetchone()
+
+    def read_body(self, limit):
+        # Eigener Header: Fremde Webseiten können ihn nicht ohne Erlaubnis mitsenden (CSRF-Schutz).
+        if self.headers.get("X-Darts") != "1":
+            raise ApiError(403, "Anfrage abgelehnt.")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "Ungültige Anfrage.") from None
+        if not 0 <= length <= limit:
+            raise ApiError(413, "Anfrage zu groß.")
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, RecursionError):
+            raise ApiError(400, "Ungültige Anfrage.") from None
+        if not isinstance(data, dict):
+            raise ApiError(400, "Ungültige Anfrage.")
+        return data
+
+    def api(self, path, query):
+        for method, pattern, func, role in ROUTES:
+            match = pattern.fullmatch(path)
+            if not match or method != self.command:
+                continue
+            self.query = {k: v[0] for k, v in parse_qs(query).items()}
+            self.arg = int(match[1]) if match.groups() else None
+            self.load_user()
+            self.data = {} if method == "GET" else self.read_body(MAX_BODY if self.user else 16384)
+            if role != "all" and not self.user:
+                raise ApiError(401, "Bitte zuerst anmelden.")
+            if role == "admin" and not self.user["admin"]:
+                raise ApiError(403, "Das darf nur der Admin.")
+            if role == "inviter" and not may_invite(self.user):
+                raise ApiError(403, "Du darfst noch niemanden einladen. Das Recht dazu gibt dir ein Admin.")
+            return func(self)
+        raise ApiError(404, "Nicht gefunden.")
+
+    def handle_request(self):
+        self.cookie = None
+        url = urlsplit(self.path)
+        if url.path.startswith("/api/"):
+            try:
+                status, result = 200, self.api(url.path, url.query)
+            except ApiError as error:
+                status, result = error.status, {"error": error.message, **error.extra}
+            except OSError:
+                raise
+            except Exception as error:
+                print(f"Fehler bei {self.command} {url.path}: {error!r}", file=sys.stderr, flush=True)
+                status, result = 500, {"error": "Auf dem Server ist ein Fehler aufgetreten. Bitte später noch einmal probieren."}
+            self.reply(status, json.dumps(result, ensure_ascii=False).encode(), "application/json", "no-store")
+        elif self.command == "GET" and url.path in FILES:
+            name, mime = FILES[url.path]
+            with open(os.path.join(STATIC, name), "rb") as file:
+                body = file.read()
+            if url.path in ("/icon.svg", "/app-icon.png", "/manifest.webmanifest"):
+                body = in_colors(url.path, body)
+            self.reply(200, body, mime, "no-cache")
+        else:
+            self.reply(404, "Nicht gefunden".encode(), "text/plain; charset=utf-8", "no-store")
+
+    do_GET = do_POST = do_PUT = do_DELETE = handle_request
+
+    def reply(self, status, body, mime, cache):
+        packed = len(body) > 1400 and not mime.startswith("image/png") and "gzip" in self.headers.get("Accept-Encoding", "")
+        if packed:
+            body = gzip.compress(body, 6)
+        self.send_response(status)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                         "connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        if self.cookie:
+            self.send_header("Set-Cookie", self.cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    init_db()
+    command = sys.argv[1] if len(sys.argv) > 1 else "serve"
+    if command == "serve":
+        ThreadingHTTPServer.daemon_threads = True
+        print(f"Dartsboard läuft auf {BIND}:{PORT}, Daten in {DATA_DIR}", flush=True)
+        ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
+    elif command == "admin-link":
+        with database(write=True) as con:
+            link = create_invite(con, "Admin", "admin")
+        print((link["base"] or f"http://<server>:{PORT}") + link["path"])
+    elif command == "reset-link" and len(sys.argv) == 3:
+        with database(write=True) as con:
+            user = con.execute("SELECT * FROM users WHERE username = ?", (sys.argv[2].lower(),)).fetchone()
+            if not user:
+                sys.exit("Diesen Benutzernamen gibt es nicht.")
+            link = create_invite(con, user["name"], user_id=user["id"])
+        print((link["base"] or f"http://<server>:{PORT}") + link["path"])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

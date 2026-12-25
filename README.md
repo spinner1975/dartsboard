@@ -1,0 +1,60 @@
+# Dartsboard
+
+Darts-Punkte zählen und auswerten, für Handy, Tablet am Board und Computer.
+Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
+
+- Spiele: 301, 501, 701, 1001, Cricket (15 bis 20 und Bull) und Cricket mit ausgelosten Zahlen.
+- Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand).
+- Training: Shanghai, Around the Clock, Fuchsjagd.
+- Eingabe über Dartscheibe, Zahlenfeld oder (bei 301 bis 1001) die Summe der Aufnahme, jederzeit umschaltbar.
+- Spieler vor und während des Spiels hinzufügen, rausnehmen und verschieben. Sie bleiben gespeichert, bis man sie löscht.
+- Auswertung je Spiel und langfristig, Export aller Würfe als CSV.
+- Zugang nur über Einladungslinks, die ein Admin erstellt oder wem er das Einladen erlaubt. Wahlweise per QR-Code zum Aushängen: Damit fragt man
+  einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
+- Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
+
+## Rollen
+
+| Rolle | darf |
+|---|---|
+| Benutzer | spielen, Spieler anlegen, Statistik ansehen |
+| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer |
+| Admin | alles, auch Zugänge, Rollen und QR-Code verwalten |
+
+Alle dürfen an laufenden Spielen mitschreiben. Beendete Spiele ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
+nur, wer das Spiel oder Turnier angelegt hat, und jeder Admin. Offene Einladungen erneuert oder zieht zurück, wer sie erstellt hat, oder ein Admin.
+Wird jemand gesperrt, gelöscht oder herabgestuft, verfallen die Links, die er erzeugt hat.
+
+Die Rolle legt ein Admin beim Einladen oder Freigeben fest und kann sie jederzeit ändern.
+
+## Aufbau
+
+| Datei | Inhalt |
+|---|---|
+| `server.py` | Anmeldung, Einladungen, Spieler, Speichern der Spiele |
+| `static/engine.js` | alle Spielregeln; rechnet den Stand aus der Liste der Würfe |
+| `static/stats.js` | Kennzahlen, nutzt dieselben Regeln |
+| `static/tournament.js` | Turnierplan, rechnet Paarungen und Tabelle aus den gespielten Legs |
+| `static/theme.js` | Hell, dunkel oder automatisch, und die vom Admin eingestellten Farben |
+| `static/sw.js` | Hält die Programmdateien bereit, damit die installierte App auch ohne Netz startet. Neue Dateien dort eintragen |
+| `static/board.js` | Dartscheibe (Eingabe und Trefferbild) |
+| `static/app.js` | Oberfläche |
+
+Gespeichert werden nur Einstellungen und Würfe. Neue Auswertungen gelten damit auch für alte Spiele.
+
+## Installieren und aktualisieren
+
+    sudo sh deploy/install.sh
+
+Programm in `/opt/dartsboard`, Einstellungen in `/etc/dartsboard.env`, Daten in `/var/lib/dartsboard/dartsboard.db`.
+Der erste Aufruf zeigt den Link für den ersten Admin.
+
+    sudo dartsboard-admin admin-link               # Einladung für einen neuen Admin
+    sudo dartsboard-admin reset-link BENUTZERNAME  # Link für ein neues Passwort
+
+Sicherung: `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`
+
+## Tests
+
+    python3 test_api.py          # Server
+    node --test test_engine.js test_tournament.js   # Spielregeln und Turnierplan
