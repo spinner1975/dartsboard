@@ -404,7 +404,7 @@ async function viewGame(id) {
   awake();
   document.addEventListener('visibilitychange', awake);
   const poll = setInterval(async () => {
-    if (saving || dirty || g.status !== 'open' || document.visibilityState !== 'visible') return;
+    if (saving || dirty || (g.status !== 'open' && !game.canPlayOn()) || document.visibilityState !== 'visible') return;
     try {
       const rev = g.rev, next = await api('GET', `games/${id}?rev=${rev}`);
       if (alive && !next.same && !saving && !dirty && g.rev === rev) { g = next; spots.clear(); if (!ended()) refresh(); }
@@ -478,7 +478,9 @@ async function viewGame(id) {
     if (no) { toast(no, true); return false; }
     if (where) spots.set(g.events.length, where);
     const before = game.current, bustsBefore = before.turns.filter(t => t.bust).length;
+    const placed = game.places.length;
     change([...g.events, e]);
+    if (game.playOn && game.places.length > placed && !game.over) toast(`${nameOf(game.places.at(-1))} ist fertig, Platz ${game.places.length}`);
     if (typeof e === 'string' && before && game.players.get(before.id).turns.filter(t => t.bust).length > bustsBefore) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
@@ -487,7 +489,7 @@ async function viewGame(id) {
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
-  const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge' }[e.t]);
+  const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
   let stopFireworks = () => {};
   function undo() {
     if (!g.events.length) return;
@@ -591,9 +593,9 @@ async function viewGame(id) {
     const crew = lineup(() => game.order, {
       add: p => push({ t: 'add', p }), remove: p => push({ t: 'rm', p }),
       order: o => { if (o.join() !== game.order.join()) push({ t: 'order', o }); },
-    }, p => (p === game.cur ? 'wirft gerade' : ''));
+    }, p => (game.places.includes(p) ? `fertig, Platz ${game.places.indexOf(p) + 1}` : p === game.cur && !game.over ? 'wirft gerade' : ''));
     const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'),
-      h('div', { class: 'actions' }, g.mine && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')));
+      h('div', { class: 'actions' }, g.mine && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')));
   }
 
   function askAbort() {
@@ -644,13 +646,15 @@ async function viewGame(id) {
     return h('div', { class: 'finish' },
       h('h2', {}, solo ? 'Geschafft' : outcome(g, game.winners)),
       h('p', {}, game.shanghai ? 'Mit einem Shanghai: Einfach, Doppel und Triple in einer Aufnahme.' : game.summary(game.players.get(game.winners[0]))),
+      game.playOn && h('ol', { class: 'places' }, game.ranking().map((p, i) => h('li', {}, h('b', {}, `${i + 1}.`), h('span', {}, nameOf(p.id)), h('small', {}, game.summary(p))))),
+      game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' })) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
       g.status === 'done' && !g.mine && h('p', { class: 'quiet' }, 'Korrigieren kann jetzt nur noch, wer das Spiel angelegt hat, oder ein Admin.'),
       g.tournament ? tournamentNext() : button('Revanche', attempt(async () => {
         const config = { ...g.config, players: [...game.order.slice(1), game.order[0]] };
         if (config.random) config.numbers = Darts.randomCricket();
         const next = await api('POST', 'games', { mode: g.mode, config });
         go('#spiel/' + next.id);
-      }), 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
+      }), game.canPlayOn() ? 'wide' : 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
   }
   /** Nach einem Turnierspiel: nächstes Leg derselben Paarung oder zurück zum Plan. */
   function tournamentNext() {
@@ -721,8 +725,9 @@ function drawScores(game) {
     const value = p => ({ x01: p.left, shanghai: p.points }[game.mode] ?? (game.mode === 'fox' ? p.fox ? `${p.pos}/20` : `−${Math.max(0, game.players.get(game.config.fox).pos - p.pos)}` : (p.pos > 20 ? 'Bull' : p.pos)));
     out.push(h('ol', { class: 'others' }, game.sides().map(p => {
       const last = game.sideTurns(p).filter(t => t !== game.turn).at(-1), on = !game.over && game.members(p.id).includes(game.cur);
+      const place = game.playOn ? game.places.indexOf(p.id) + 1 : 0;
       return h('li', { class: (on ? 'cur' : '') + (game.winners.includes(p.id) ? ' won' : ''), 'aria-current': on ? 'true' : null },
-        h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, last ? turnText(last) : ''), h('b', {}, value(p)));
+        h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, place ? game.summary(p) : last ? turnText(last) : ''), h('b', { 'aria-label': place ? `Platz ${place}` : null }, place ? place + '.' : value(p)));
     })));
   }
   return out;
@@ -880,7 +885,7 @@ async function viewReport(id) {
       }), 'primary'),
       g.tournament && button('Zum Turnier', () => go('#turnier/' + g.tournament)),
       g.mine && button('Spiel löschen', () => askDelete(g))),
-    h('ol', { class: 'ranking' }, ranked.map(p => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, game.members(p.id).map(picturesOf), sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
+    h('ol', { class: 'ranking' }, ranked.map((p, i) => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, game.playOn && p.active && `${i + 1}. `, game.members(p.id).map(picturesOf), sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
     lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme'),
       lineChart(lines, { xText: v => (v ? `Aufnahme ${v}` : 'Start'), label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
     all.length > 0 && h('section', {}, h('h2', {}, 'Kennzahlen'), table(['', ...all.map(p => nameOf(p.id))],

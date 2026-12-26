@@ -7,6 +7,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 
 - Spiele: 301, 501, 701, 1001, Cricket (15 bis 20 und Bull) und Cricket mit ausgelosten Zahlen.
 - Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand). Auf bis zu 8 Scheiben gleichzeitig, der Plan verteilt die Spiele.
+- Bei 301 bis 1001 können die Übrigen nach dem Sieg um die Plätze weiterspielen.
 - Training: Shanghai, Around the Clock, Fuchsjagd.
 - Eingabe über Dartscheibe, Zahlenfeld, (bei 301 bis 1001) die Summe der Aufnahme oder (bei Cricket) die Tafel mit einer Zeile je Spieler, jederzeit umschaltbar.
 - Spieler mit Vorname, Nachname, Spitzname und Verein; Pflicht ist nur der Vorname. Im Spiel steht der Spitzname, wenn es einen gibt.

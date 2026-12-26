@@ -20,7 +20,7 @@ const Stats = (() => {
     if (!p || !p.turns.length) return s;
     const won = game.winners.includes(id), many = [...game.players.values()].filter(q => q.turns.length).length > 1;
     s.games++;
-    if (many && game.over) { s.versus++; if (won) s.wins++; }
+    if (many && (game.over || game.winners.length)) { s.versus++; if (won) s.wins++; }
     const m = s[game.mode];
     m.games++;
     let darts = 0;
@@ -48,7 +48,7 @@ const Stats = (() => {
           }
         }
       });
-      if (won && !game.config.teams) m.best[game.config.start] = Math.min(m.best[game.config.start] || Infinity, darts);
+      if (p.done && !game.config.teams) m.best[game.config.start] = Math.min(m.best[game.config.start] || Infinity, darts);
     } else if (game.mode === 'cricket') {
       const marks = p.turns.reduce((a, t) => a + t.darts.reduce((b, d) => b + d.marks, 0), 0);
       m.marks += marks;

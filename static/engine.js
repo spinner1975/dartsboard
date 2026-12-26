@@ -4,7 +4,8 @@
  * anwendet. Rückgängig heißt: letztes Ereignis weglassen und neu rechnen.
  *
  * Ereignisse: "T20", "D25" (Bull), "S25", "M" (daneben), "=60" (Summe einer Aufnahme), "=40/2" (Checkout mit
- * 2 Darts), {t:"add",p}, {t:"rm",p}, {t:"order",o:[...]}.
+ * 2 Darts), {t:"add",p}, {t:"rm",p}, {t:"order",o:[...]}, {t:"on"} (nach dem Sieg um die Plätze weiterspielen, nur
+ * 301 bis 1001), {t:"end"} (dabei vorzeitig aufhören).
  *
  * Doppel (nur im Turnier, 301 bis 1001 und Cricket): config.teams = [[1, 2], [3, 4]]. Partner teilen sich den
  * Punktestand, die Aufnahmen gehören weiter dem, der geworfen hat.
@@ -79,6 +80,8 @@ const Darts = (() => {
       this.over = false;
       this.winners = [];
       this.shanghai = false;
+      this.places = []; // X01: wer fertig ist, in der Reihenfolge des Ausmachens
+      this.playOn = false; // es geht nur noch um die Plätze, der Sieger steht fest
       for (const id of config.players) this.join(id);
       this.cur = mode === 'fox' ? config.fox : this.order[0];
       for (const e of events) this.apply(e);
@@ -141,7 +144,10 @@ const Darts = (() => {
         if (this.turn) return 'Diese Aufnahme hat schon mit einzelnen Würfen begonnen.';
         return possibleTotal(parseInt(e.slice(1), 10)) ? '' : 'Diese Summe ist mit drei Darts nicht möglich.';
       }
+      if (e.t === 'on') return this.canPlayOn() ? '' : 'Hier gibt es keine Plätze mehr auszuspielen.';
       if (this.over) return 'Das Spiel ist schon entschieden.';
+      if (e.t === 'end') return this.playOn ? '' : 'Es gibt noch keinen Sieger.';
+      if (e.t === 'rm' && this.places.includes(e.p)) return 'Wer schon fertig ist, behält seinen Platz.';
       if (e.t === 'rm' && this.order.length < 2) return 'Der letzte Spieler kann nicht rausgenommen werden.';
       if (e.t === 'rm' && this.mode === 'fox' && e.p === this.config.fox) return 'Ohne Fuchs geht die Fuchsjagd nicht weiter.';
       if (e.t === 'rm' && this.mode === 'fox' && this.order.length < 3) return 'Der Fuchs braucht mindestens einen Jäger.';
@@ -172,7 +178,7 @@ const Darts = (() => {
       } else {
         p.left = rest;
         t.score = sum;
-        if (!rest) { t.used = count || 3; t.out = true; this.win([p.id]); }
+        if (!rest) { t.used = count || 3; t.out = true; this.finish(p); }
       }
       return true;
     }
@@ -203,7 +209,7 @@ const Darts = (() => {
       d.hit = d.s > 0;
       if (rest) return false;
       t.out = true;
-      this.win([p.id]);
+      this.finish(p);
       return true;
     }
 
@@ -265,7 +271,7 @@ const Darts = (() => {
     }
 
     finishTurn(p) {
-      this.last = this.turn;
+      this.last = p.turns.at(-1);
       this.turn = null;
       if (this.over) return;
       if (this.mode === 'shanghai') {
@@ -291,7 +297,25 @@ const Darts = (() => {
       return id;
     }
 
+    /** Können die Übrigen nach dem Sieg noch um die Plätze spielen? */
+    canPlayOn() { return this.mode === 'x01' && this.over && !this.playOn && !this.config.teams && this.unfinished().length > 1; }
+    unfinished() { return this.active().filter(p => !p.done); }
+    /** X01 ausgemacht: Der Erste gewinnt, danach geht es höchstens noch um die Plätze. */
+    finish(p) {
+      p.done = true;
+      this.places.push(p.id);
+      if (this.playOn) this.settle(); else this.win([p.id]);
+    }
+    settle() { if (this.unfinished().length < 2) { this.over = true; this.turn = null; } }
+
     roster(e) {
+      if (e.t === 'on') {
+        this.playOn = true;
+        this.over = false;
+        this.cur = this.after(this.winners[0]);
+        return;
+      }
+      if (e.t === 'end') { this.over = true; this.turn = null; return; }
       if (e.t === 'add') {
         if (!this.order.includes(e.p)) this.join(e.p);
         return;
@@ -306,6 +330,7 @@ const Darts = (() => {
       if (this.cur === e.p) { this.turn = null; this.cur = next; }
       this.order = this.order.filter(id => id !== e.p);
       this.players.get(e.p).active = false;
+      if (this.playOn) this.settle();
       if (this.mode === 'cricket') this.checkCricket();
       if (this.mode === 'shanghai') this.checkShanghai();
     }
@@ -321,13 +346,14 @@ const Darts = (() => {
         clock: p => p.pos,
         fox: p => p.pos,
       }[this.mode];
-      return this.sides().sort((a, b) => this.winners.includes(b.id) - this.winners.includes(a.id) || value(b) - value(a));
+      const place = p => (this.places.includes(p.id) ? this.places.indexOf(p.id) : Infinity);
+      return this.sides().sort((a, b) => this.winners.includes(b.id) - this.winners.includes(a.id) || (place(a) === place(b) ? 0 : place(a) - place(b)) || value(b) - value(a));
     }
 
     summary(p) {
       const darts = this.sideTurns(p).reduce((a, t) => a + used(t), 0);
       switch (this.mode) {
-        case 'x01': return this.winners.includes(p.id) ? `fertig mit ${darts} Darts` : `${p.left} Rest`;
+        case 'x01': return this.winners.includes(p.id) || this.places.includes(p.id) ? `fertig mit ${darts} Darts` : `${p.left} Rest`;
         case 'clock': return this.winners.includes(p.id) ? `fertig mit ${darts} Darts` : `bei ${p.pos > 20 ? 'Bull' : p.pos}`;
         case 'fox': return p.fox ? `Fuchs, ${p.pos} von 20 Feldern` : 'Jäger';
         default: return `${p.points} Punkte`;

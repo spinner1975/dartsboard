@@ -188,6 +188,13 @@ def run(env):
     expect("Admin korrigiert beendetes Spiel", stop(theirs, 2, "open", admin), 200)
     call("DELETE", f"games/{theirs}", cookie=admin)
 
+    trio = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": [anna_id, neu, gast]}}, admin)[1]["id"]
+    save = lambda rev, events, status, who: call("PUT", f"games/{trio}", {"rev": rev, "events": events, "status": status, "result": {}}, who)[0]
+    save(1, ["T20"], "done", admin)
+    expect("Mitglied ändert beendetes Spiel nicht", [save(2, e, "open", anna) for e in ([], ["T20", "S1"], ["S1", {"t": "on"}], ["T20", {"t": "on", "p": 1}])], [403, 403, 403, 400])
+    expect("Mitglied spielt um die Plätze weiter", [save(2, ["T20", {"t": "on"}, "S1"], "open", anna), save(3, ["T20", {"t": "on"}, "S1", {"t": "end"}], "done", anna)], [200, 200])
+    expect("Aber nur einmal", save(4, ["T20", {"t": "on"}, "S1", {"t": "end"}, {"t": "on"}], "open", anna), 403)
+    call("DELETE", f"games/{trio}", cookie=admin)
     cup = {"name": "Pokal", "kind": "ko", "mode": "x01", "config": {"start": 501, "in": "single", "out": "double"},
            "legs": 2, "third": True, "players": [anna_id, neu, gast]}
     for label, change in (("ein Spieler", {"players": [neu]}), ("Legs", {"legs": 6}), ("Legs als Bool", {"legs": True}), ("Art", {"kind": "x"}),

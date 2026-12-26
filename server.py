@@ -832,6 +832,9 @@ def is_ids(value, most=16):
     return isinstance(value, list) and len(value) <= most and all(map(is_id, value)) and len(set(value)) == len(value)
 
 
+PLAY_ON = {"t": "on"}
+
+
 def check_event(e):
     if isinstance(e, str):
         total = TOTAL.fullmatch(e)
@@ -842,6 +845,8 @@ def check_event(e):
         return set(e) == {"t", "p"} and is_id(e["p"])
     if e.get("t") == "rm":
         return set(e) == {"t", "p"} and is_id(e["p"])
+    if e.get("t") in ("on", "end"):
+        return set(e) == {"t"}
     return e.get("t") == "order" and set(e) == {"t", "o"} and is_ids(e["o"])
 
 
@@ -999,16 +1004,20 @@ def api_game_save(r):
         # Gilt in beide Richtungen: Sonst könnte jeder ein abgebrochenes Spiel wieder öffnen.
         if (status == "aborted") != (g["status"] == "aborted") and not owns_game(g, r.user):
             raise ApiError(403, "Abbrechen oder wieder öffnen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
-        if g["status"] != "open" and not owns_game(g, r.user):
+        # Nach dem Sieg um die Plätze weiterspielen darf jeder, der mitschreibt: einmal, und nur angehängt.
+        old = json.loads(g["events"])
+        plays_on = (g["status"] == "done" and status != "aborted" and g["mode"] == "x01" and PLAY_ON not in old
+                    and events[:len(old) + 1] == old + [PLAY_ON])
+        if g["status"] != "open" and not plays_on and not owns_game(g, r.user):
             raise ApiError(403, "Ein beendetes Spiel ändert nur noch, wer es angelegt hat, oder ein Admin.")
         if g["tournament"] and any(isinstance(e, dict) for e in events):
             raise ApiError(400, "In einem Turnierspiel bleiben die Spieler fest.")
         config = json.loads(g["config"])
-        before = game_players(config, json.loads(g["events"]))
+        before = game_players(config, old)
         ensure_players(con, set(game_players(config, events)) - set(before))
         con.execute("UPDATE games SET events = ?, status = ?, result = ?, rev = rev + 1, updated = ? WHERE id = ?",
                     (json.dumps(events, separators=(",", ":")), status, json.dumps(result), int(time.time()), g["id"]))
-    if g["status"] != "open":
+    if g["status"] != "open" and not plays_on:
         audit(r, "beendetes_spiel_geaendert", id=g["id"], stand=status)
     return {"rev": g["rev"] + 1}
 

@@ -33,6 +33,36 @@ test('X01: Double In', () => {
   const g = x01(['S20', 'D10', 'S5'], { in: 'double' });
   assert.equal(left(g, 1), 276);
 });
+test('X01: nach dem Sieg um die Plätze weiterspielen', () => {
+  globalThis.Darts = D; // im Browser liegt es im globalen Bereich
+  const S = require('./static/stats.js'), on = { t: 'on' };
+  const four = (ev, o = {}) => x01(ev, { players: [1, 2, 3, 4], ...o });
+  const won = ['=180', '=180', '=180', '=0', '=81', '=81', '=81', '=0', '=40/1']; // 1 fertig, 2 und 3 auf 40, 4 auf 301
+  const stop = four(won);
+  assert.equal(stop.over, true); assert.equal(stop.canPlayOn(), true); assert.equal(four([...won, '=40']).places.length, 1);
+  const go = four([...won, on]);
+  assert.equal(go.over, false); assert.equal(go.cur, 2); assert.deepEqual(go.winners, [1]); assert.equal(go.canPlayOn(), false);
+  const second = four([...won, on, 'M', 'M', 'M', 'S20', 'D10']); // 3 macht aus, danach 4, dann 2 (1 und 3 übersprungen)
+  assert.equal(second.over, false); assert.deepEqual(second.places, [1, 3]); assert.equal(second.cur, 4); assert.equal(second.turn, null);
+  assert.equal(four([...won, on, ...MMM, 'S20', 'D10', '=60']).cur, 2);
+  const done = four([...won, on, ...MMM, 'S20', 'D10', '=60', 'D20']);
+  assert.equal(done.over, true); assert.deepEqual(done.winners, [1]); assert.equal(done.turn, null);
+  assert.deepEqual(done.result(), { winners: [1], rows: [{ p: 1, v: 'fertig mit 7 Darts' }, { p: 3, v: 'fertig mit 8 Darts' }, { p: 2, v: 'fertig mit 10 Darts' }, { p: 4, v: '241 Rest' }] });
+  assert.deepEqual(done.last.darts.map(d => d.e), ['D20']);
+  const stats = id => S.add(S.blank(), done, id);
+  assert.deepEqual([1, 2, 3, 4].map(id => [stats(id).versus, stats(id).wins, stats(id).x01.finished]), [[1, 1, 1], [1, 0, 1], [1, 0, 1], [1, 0, 0]]);
+  assert.equal(stats(3).x01.best[301], 8);
+  const early = four([...won, on, 'S20', { t: 'end' }]);
+  assert.equal(early.over, true); assert.deepEqual(early.ranking().map(p => p.id), [1, 2, 3, 4]);
+  assert.equal(four([...won, on, { t: 'rm', p: 1 }]).order.length, 4); // Fertige bleiben
+  const gone = four([...won, on, { t: 'rm', p: 2 }]);
+  assert.equal(gone.cur, 3); assert.equal(gone.over, false);
+  assert.equal(four([...won, on, { t: 'rm', p: 2 }, { t: 'rm', p: 3 }]).over, true);
+  // Nicht möglich: zu zweit, vor dem Sieg, im Doppel, bei anderen Spielen
+  assert.equal(x01(['=180', '=0', '=81', '=0', '=40/1', on]).over, true);
+  assert.equal(four([on, { t: 'end' }]).over, false);
+  assert.equal(four(won, { teams: [[1, 3], [2, 4]] }).canPlayOn(), false);
+});
 test('Checkout-Vorschläge stimmen für alle Reste', () => {
   const val = e => { const d = D.parse(e); return d.m * d.n; };
   const none = [];

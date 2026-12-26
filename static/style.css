@@ -310,6 +310,9 @@ main > section:empty { display: none; }
 }
 
 /* Auswertung */
+.places { list-style: none; margin: 0 0 1rem; padding: 0; text-align: left; }
+.places li { display: flex; align-items: baseline; gap: .7rem; padding: .5rem .3rem; border-bottom: 1px solid var(--line); }
+.places b { min-width: 1.6rem; } .places span { flex: 1; font-weight: 600; } .places small { color: var(--soft); }
 .ranking li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .7rem 1rem; border-bottom: 1px solid var(--line); }
 .ranking .won { background: var(--field); color: var(--on-field); border-radius: .6rem; font-size: 1.15rem; border: 0; }
 .ranking span { font-weight: 600; } .ranking small { margin-left: .5rem; color: var(--soft); font-weight: 400; }
