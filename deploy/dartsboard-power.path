@@ -1,0 +1,8 @@
+[Unit]
+Description=Dartsboard - Neustart und Herunterfahren über die Webseite
+
+[Path]
+PathExists=/run/dartsboard/geraet
+
+[Install]
+WantedBy=multi-user.target

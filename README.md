@@ -127,6 +127,12 @@ Der bisherige Stand bleibt dabei neben der Datenbank liegen, und alle melden sic
 Mit `RESTORE_WEB="ja"` in `/etc/dartsboard.env` geht es auch auf der Seite unter Verwaltung, Gerät. Das ist nur im Heimnetz empfohlen;
 das Proxmox-Skript schaltet es ein, wenn keine öffentliche Adresse angegeben ist.
 
+Auf einem eigenen Gerät wie einem Raspberry Pi können Admins es auf der Seite auch neu starten und herunterfahren. Einschalten:
+
+    sudo dartsboard-admin power ja
+
+Der Dienst selbst bekommt dafür keine Systemrechte. Ein getrennter Helfer nimmt nur diese beiden Wünsche an.
+
 ## Tests
 
     python3 test_api.py          # Server

@@ -42,14 +42,28 @@ if [ ! -f "$ENV_FILE" ]; then
     case "$ANTWORT" in
       [jJyY]*) sed -i 's/^RESTORE_WEB=.*/RESTORE_WEB="ja"/' "$ENV_FILE" ;;
     esac
+    echo "Dürfen Admins dieses Gerät über die Webseite neu starten und herunterfahren?"
+    echo "Nur sinnvoll, wenn hier sonst nichts läuft, z. B. auf einem Raspberry Pi."
+    printf "[j/N] "
+    read -r ANTWORT || ANTWORT=n
+    case "$ANTWORT" in
+      [jJyY]*) sed -i 's/^POWER_WEB=.*/POWER_WEB="ja"/' "$ENV_FILE" ;;
+    esac
   fi
 else
   NEU=0
 fi
 install -m 644 "$SRC/deploy/dartsboard.service" "$UNIT"
 install -m 755 "$SRC/deploy/dartsboard-admin" /usr/local/sbin/dartsboard-admin
+install -m 755 "$SRC/deploy/dartsboard-power" /usr/local/sbin/dartsboard-power
+install -m 644 "$SRC/deploy/dartsboard-power.path" "$SRC/deploy/dartsboard-power.service" /etc/systemd/system/
 
 systemctl daemon-reload
+if grep -q '^POWER_WEB="*ja"*$' "$ENV_FILE"; then
+  systemctl enable --now dartsboard-power.path >/dev/null 2>&1
+else
+  systemctl disable --now dartsboard-power.path >/dev/null 2>&1 || true
+fi
 systemctl enable dartsboard >/dev/null 2>&1
 systemctl restart dartsboard
 

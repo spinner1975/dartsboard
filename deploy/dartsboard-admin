@@ -3,11 +3,28 @@
 #   dartsboard-admin admin-link              Einladung für einen neuen Admin
 #   dartsboard-admin reset-link BENUTZERNAME  Link für ein neues Passwort
 #   dartsboard-admin restore DATEI           Sicherung zurückspielen
+#   dartsboard-admin power ja|nein           Neustart und Herunterfahren über die Webseite erlauben
 set -eu
 set -a
 . /etc/dartsboard.env
 set +a
 export DATA_DIR="${DATA_DIR:-/var/lib/dartsboard}"
+if [ "${1:-}" = power ]; then
+  [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen (z. B. mit sudo)." >&2; exit 1; }
+  case "${2:-}" in
+    ja) systemctl enable --now dartsboard-power.path ;;
+    nein) systemctl disable --now dartsboard-power.path ;;
+    *) echo "Aufruf: dartsboard-admin power ja|nein" >&2; exit 1 ;;
+  esac
+  if grep -q '^POWER_WEB=' /etc/dartsboard.env; then
+    sed -i "s/^POWER_WEB=.*/POWER_WEB=\"$2\"/" /etc/dartsboard.env
+  else
+    printf '\nPOWER_WEB="%s"\n' "$2" >> /etc/dartsboard.env
+  fi
+  systemctl restart dartsboard
+  echo "Neustart und Herunterfahren über die Webseite: $2"
+  exit 0
+fi
 if [ "${1:-}" = restore ]; then
   [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen (z. B. mit sudo)." >&2; exit 1; }
   [ -f "${2:-}" ] || { echo "Aufruf: dartsboard-admin restore DATEI" >&2; exit 1; }

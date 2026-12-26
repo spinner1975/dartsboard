@@ -1316,6 +1316,28 @@ function screenSection(data, load) {
       : button('Bildschirm-Link einschalten', attempt(renew), 'primary')));
 }
 const bytes = n => (n >= 1e9 ? `${(n / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : n >= 1e6 ? `${(n / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB` : `${Math.ceil(n / 1000)} KB`);
+function power(action, device) {
+  const restart = action === 'reboot';
+  const el = dialog(restart ? 'Gerät neu starten?' : 'Gerät herunterfahren?',
+    device.playing ? h('p', { class: 'error' }, 'Gerade läuft noch ein Spiel. Die Würfe bleiben gespeichert, aber alle werden unterbrochen.') : '',
+    h('p', {}, restart ? 'Das Dartsboard ist danach etwa eine Minute lang nicht erreichbar.' : 'Danach geht das Gerät nur noch vor Ort wieder an. Bei einem Raspberry Pi: Strom kurz trennen oder den Einschaltknopf drücken.'),
+    form([h('input', { type: 'text', value: user.username, autocomplete: 'username', hidden: true }), field('Dein Passwort', { name: 'current', type: 'password', autocomplete: 'current-password', required: true })],
+      restart ? 'Neu starten' : 'Herunterfahren', async ({ current }) => {
+        await api('POST', 'admin/power', { current, action });
+        el.close();
+        if (!restart) { dialog('Gerät fährt herunter', h('p', {}, 'Warte etwa 30 Sekunden, bevor du den Strom trennst. Bei einem Raspberry Pi blinkt dann die grüne Lampe nicht mehr.')); return; }
+        const text = h('p', { role: 'status' }, 'Bitte warten. Die Seite meldet sich, sobald das Gerät wieder da ist.');
+        const wait = dialog('Gerät startet neu', text), end = Date.now() + 240000;
+        const look = async () => {
+          if (!wait.isConnected) return;
+          const now = await api('GET', 'admin/device').catch(() => null);
+          if (now && now.started > device.started + 5) { wait.close(); toast('Das Gerät ist wieder da'); route(); return; }
+          if (Date.now() > end) { text.textContent = 'Das Gerät hat sich noch nicht zurückgemeldet. Bitte vor Ort nachsehen.'; return; }
+          setTimeout(look, 3000);
+        };
+        setTimeout(look, 5000);
+      }), button('Abbrechen', () => el.close(), 'wide'));
+}
 /** Sicherung auswählen, prüfen lassen, gegenüberstellen und erst dann ersetzen. */
 function restoreBackup() {
   const el = dialog('Sicherung zurückspielen', h('p', {}, 'Wähle eine Datei, die du hier heruntergeladen hast. Zuerst wird sie nur geprüft.'),
@@ -1354,6 +1376,7 @@ function deviceSection() {
       d.started && ['Gestartet', dateOf(d.started)], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
       ['Letzte Sicherung', d.last_backup ? dateOf(d.last_backup) : 'Noch keine'],
     ].filter(Boolean)), h('div', { class: 'actions left' }, button('Sicherung herunterladen', ask, 'primary'), d.restore ? button('Sicherung zurückspielen', restoreBackup) : '', button('Aktualisieren', attempt(load))),
+      d.power ? h('div', { class: 'actions left' }, button('Neu starten', () => power('reboot', d)), button('Herunterfahren', () => power('poweroff', d))) : '',
       d.restore ? '' : h('p', { class: 'quiet' }, 'Zurückspielen geht auf diesem Gerät nur in der Konsole: dartsboard-admin restore DATEI'));
   };
   const ask = () => {

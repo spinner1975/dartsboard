@@ -1,0 +1,6 @@
+[Unit]
+Description=Dartsboard - Gerät neu starten oder herunterfahren
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dartsboard-power

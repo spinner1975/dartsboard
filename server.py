@@ -41,6 +41,9 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 TRUSTED_PROXIES = set(os.environ.get("TRUSTED_PROXIES", "").split())
 # Dürfen Admins eine Sicherung über die Webseite zurückspielen? In der Konsole geht es immer.
 RESTORE_WEB = os.environ.get("RESTORE_WEB", "").lower() == "ja"
+# Dürfen Admins das Gerät neu starten und herunterfahren? Ausführen kann das nur der getrennte Helfer deploy/dartsboard-power.
+POWER_WEB = os.environ.get("POWER_WEB", "").lower() == "ja"
+RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arbeitsspeicher und ist nach dem Start leer
 
 SESSION_DAYS = 90
 INVITE_DAYS = 7
@@ -1525,10 +1528,40 @@ def api_device(r):
     disk, (free, total), uptime = shutil.disk_usage(DATA_DIR), memory(), read_line("/proc/uptime").split()
     with database() as con:
         saved = load_setting(con, "letzte_sicherung", None)
+        playing = game_running(con)
     return {"model": read_line("/proc/device-tree/model") or None, "host": socket.gethostname(), "address": lan_address(), "port": PORT,
             "temperature": cpu_temperature(), "disk_free": disk.free, "disk_total": disk.total, "memory_free": free, "memory_total": total,
             "started": int(time.time() - float(uptime[0])) if uptime else None, "database": os.path.getsize(DB),
-            "updated": int(os.path.getmtime(os.path.abspath(__file__))), "last_backup": saved, "restore": RESTORE_WEB}
+            "updated": int(os.path.getmtime(os.path.abspath(__file__))), "last_backup": saved, "restore": RESTORE_WEB,
+            "power": POWER_WEB, "playing": playing}
+
+
+def game_running(con):
+    return bool(con.execute("SELECT 1 FROM games WHERE status = 'open' AND updated > ?", (time.time() - 3600,)).fetchone())
+
+
+def api_power(r):
+    if not POWER_WEB:
+        raise ApiError(403, "Neustart und Herunterfahren sind auf diesem Gerät ausgeschaltet.")
+    action = r.data.get("action")
+    if action not in ("reboot", "poweroff"):
+        raise ApiError(400, "Ungültige Anfrage.")
+    confirm_password(r, "Das Passwort stimmt nicht.")
+    failed = ApiError(503, "Das Gerät reagiert nicht darauf. In der Konsole hilft: dartsboard-admin power ja")
+    if not RUN_DIR:
+        raise failed
+    wish = os.path.join(RUN_DIR, "geraet")
+    with open(wish + ".neu", "w", encoding="ascii") as file:
+        file.write(action)
+    os.replace(wish + ".neu", wish)
+    audit(r, "geraet_" + action)
+    for _ in range(30):  # der Helfer nimmt den Wunsch sofort weg
+        time.sleep(0.1)
+        if not os.path.exists(wish):
+            return {}
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(wish)
+    raise failed
 
 
 backup_lock = threading.Lock()
@@ -1682,7 +1715,7 @@ def api_restore(r):
 def replace_all(content):
     """Alles in einem Schritt ersetzen: Entweder klappt es ganz, oder es bleibt, wie es war."""
     with database(write=True) as con:
-        if con.execute("SELECT 1 FROM games WHERE status = 'open' AND updated > ?", (time.time() - 3600,)).fetchone():
+        if game_running(con):
             raise ApiError(409, "Gerade läuft noch ein Spiel. Bitte erst beenden oder abbrechen.")
         # Die Schreibsperre gilt schon, die Kopie enthält also genau den Stand, der gleich ersetzt wird
         kept = f"{DB}.web-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
@@ -1749,6 +1782,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("GET", r"/api/admin/device", api_device, "admin"),
     ("POST", r"/api/admin/backup", api_backup, "admin"),
     ("POST", r"/api/admin/restore", api_restore, "admin"),
+    ("POST", r"/api/admin/power", api_power, "admin"),
     ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
     ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
     ("POST", r"/api/admin/request-key", api_request_key_new, "admin"),

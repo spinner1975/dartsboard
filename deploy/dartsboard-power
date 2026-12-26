@@ -1,0 +1,17 @@
+#!/bin/sh
+# Führt den Wunsch "reboot" oder "poweroff" aus, den ein Admin auf der Webseite bestätigt hat.
+# Gestartet von dartsboard-power.path als root. Der Dienst selbst hat keine Rechte dazu.
+set -eu
+WISH=/run/dartsboard/geraet
+ACTION=$(head -c 20 "$WISH" 2>/dev/null) || ACTION=""
+rm -f "$WISH"
+# Der Schalter steht in einer Datei, die nur root ändern kann
+. /etc/dartsboard.env
+[ "${POWER_WEB:-nein}" = ja ] || { echo "Abgelehnt: ausgeschaltet (POWER_WEB)"; exit 0; }
+case "$ACTION" in
+  reboot | poweroff) ;;
+  *) echo "Abgelehnt: unbekannter Wunsch"; exit 0 ;;
+esac
+echo "Admin auf der Webseite: $ACTION"
+sleep 2  # die Webseite bekommt noch ihre Antwort
+exec systemctl --no-block "$ACTION"

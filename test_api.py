@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -509,6 +510,7 @@ def run(env):
     nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
     expect("Benutzer kommen nicht heran", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, nora)[0] for m, p in (("GET", "device"), ("POST", "backup"))], [403] * 2)
     device = call("GET", "admin/device", cookie=admin)[1]
+    expect("Neustart ist ohne Einstellung aus, für Benutzer immer", [device["power"], *(call("POST", "admin/power", {"action": "reboot", "current": "Kuchen Regen Tor 7"}, who)[0] for who in (admin, nora, None))], [False, 403, 403, 401])
     expect("Zurückspielen ist ohne Einstellung aus", (device["restore"], call("POST", "admin/restore", {}, admin)[0]), (False, 403))
     expect("Gerätestatus", (0 < device["disk_free"] <= device["disk_total"], device["database"] > 0, device["last_backup"]), (True, True, None))
     expect("Sicherung nur mit richtigem Passwort", [call("POST", "admin/backup", {"current": pw}, admin)[0] for pw in ("falsch", None, "")], [400] * 3)
@@ -518,6 +520,7 @@ def run(env):
     expect("Sicherung ist eine Datenbank", (kind, copy[:15]), ("application/octet-stream", b"SQLite format 3"))
     expect("Letzte Sicherung gemerkt", time.time() - call("GET", "admin/device", cookie=admin)[1]["last_backup"] < 5, True)
     restore_tests(env, admin, nora, copy)
+    power_tests(env, admin)
     with tempfile.TemporaryDirectory() as other:  # zurückspielen: ein zweiter Server startet mit der Datei
         with open(os.path.join(other, "dartsboard.db"), "wb") as file:
             file.write(copy)
@@ -560,6 +563,47 @@ def run(env):
     for path in files:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}") as res:
             expect(f"Datei {path}", res.status, 200)
+
+
+def power_tests(env, admin):
+    """Der Dienst hinterlegt nur einen Wunsch. Den Helfer spielt hier der Test, es wird nichts neu gestartet."""
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db")), sqlite3.connect(os.path.join(folder, "dartsboard.db"))
+        source.backup(target)
+        source.close()
+        target.close()
+        run_dir = os.path.join(folder, "run")
+        os.mkdir(run_dir)
+        wish, seen = os.path.join(run_dir, "geraet"), []
+
+        def helper():
+            for _ in range(60):
+                time.sleep(0.05)
+                if os.path.exists(wish):
+                    with open(wish) as file:
+                        seen.append(file.read())
+                    os.remove(wish)
+                    return
+
+        def send(action, current="Kuchen Regen Tor 7"):
+            req = urllib.request.Request("http://127.0.0.1:3121/api/admin/power", method="POST", headers={"Cookie": admin, "X-Darts": "1"}, data=json.dumps({"action": action, "current": current}).encode())
+            try:
+                with urllib.request.urlopen(req) as res:
+                    return res.status
+            except urllib.error.HTTPError as err:
+                return err.code
+
+        server = subprocess.Popen([sys.executable, SERVER], env={**env, "DATA_DIR": folder, "PORT": "3121", "POWER_WEB": "ja", "RUNTIME_DIRECTORY": run_dir}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1)
+            expect("Neustart nur mit Passwort und bekanntem Wunsch", [send("reboot", "falsch"), send("halt"), send(None), send(["reboot"]), os.listdir(run_dir)], [400, 400, 400, 400, []])
+            for action in ("reboot", "poweroff"):
+                threading.Thread(target=helper, daemon=True).start()
+                expect(f"Wunsch {action}", (send(action), seen.pop()), (200, action))
+            expect("Ohne Helfer: Fehler, und der Wunsch bleibt nicht liegen", (send("reboot"), os.listdir(run_dir)), (503, []))
+        finally:
+            server.terminate()
+            server.wait()
 
 
 def restore_tests(env, admin, nora, copy):
