@@ -102,6 +102,31 @@ const Tournament = (() => {
 
   /** Spieler eines Teams, im Einzel nur er selbst. */
   const team = (t, id) => (t.doubles ? t.players.slice(t.players.indexOf(id), t.players.indexOf(id) + 2) : [id]);
+  /**
+   * Verteilt die Spiele auf die Scheiben. Eine angefangene Paarung behält ihre Scheibe bis zum letzten Leg, auf die
+   * freien kommen die nächsten Paarungen, deren Spieler nicht gerade woanders werfen (bei jeder gegen jeden möglich).
+   * Ergebnis: [{ nr, match, busy }], busy = angefangen, sonst nur ein Vorschlag. Mit einer Scheibe leer.
+   */
+  function assign(t, p) {
+    const count = t.boards || 1, out = count > 1 ? Array.from({ length: count }, (_, i) => ({ nr: i + 1, match: null, busy: false })) : [];
+    for (const m of p.matches) m.board = null;
+    p.playing = new Set();
+    const put = (slot, m, busy) => { Object.assign(slot, { match: m, busy }); m.board = slot.nr; };
+    const started = [...p.running, ...p.ready.filter(m => m.games.length)], homeless = [];
+    for (const m of started) {
+      p.playing.add(m.a).add(m.b);
+      const last = t.games.filter(g => g.match === m.key && g.board && g.status !== 'aborted' && g.players.includes(m.a) && g.players.includes(m.b)).at(-1);
+      const slot = last && out.find(s => s.nr === last.board && !s.match);
+      if (slot) put(slot, m, true); else homeless.push(m);
+    }
+    for (const m of homeless) { const slot = out.find(s => !s.match); if (slot) put(slot, m, true); }
+    const taken = new Set(p.playing);
+    for (const slot of out) {
+      const m = !slot.match && p.ready.find(x => !x.games.length && !x.board && !taken.has(x.a) && !taken.has(x.b));
+      if (m) { put(slot, m, false); taken.add(m.a).add(m.b); }
+    }
+    return out;
+  }
   function plan(cup) {
     const t = { ...cup, players: cup.doubles ? cup.players.filter((_, i) => i % 2 === 0) : cup.players };
     const p = t.kind === 'ko' ? knockout(t) : league(t);
@@ -109,6 +134,7 @@ const Tournament = (() => {
     if (p.third) p.matches.splice(-2, 2, p.third, p.matches.at(-2)); // Platz 3 vor dem Finale
     p.running = p.matches.filter(m => m.open && !m.winner);
     p.ready = p.matches.filter(m => m.a && m.b && !m.winner && !m.open);
+    p.boards = assign(t, p);
     return p;
   }
   /** Reihenfolge am Board: Der Anwurf wechselt mit jedem Leg. */

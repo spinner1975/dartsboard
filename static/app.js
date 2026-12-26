@@ -6,7 +6,7 @@ const store = {
   set(key, value) { try { localStorage.setItem('darts-' + key, JSON.stringify(value)); } catch { /* Speicher voll oder gesperrt */ } },
   del(key) { try { localStorage.removeItem('darts-' + key); } catch { /* egal */ } },
 };
-let user = null, players = [];
+let user = null, players = [], club = null; // club: Version des Vereinslogos oder null
 let leave = () => {}; // räumt die aktuelle Ansicht auf
 
 // ---------- Bausteine ----------
@@ -28,7 +28,7 @@ const ICONS = {
   undo: 'M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', x: 'M6 6l12 12M18 6 6 18',
   grip: 'M5 9h14M5 15h14', plus: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7', people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21c0-4 3-7 7-7s7 3 7 7M16 3a4 4 0 0 1 0 8M18 14c3 1 4 4 4 7',
   back1: 'M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4',
-  logout: 'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',
+  admin: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', logout: 'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',
 };
 const icon = name => Board.svg('svg', { viewBox: name === 'undo' ? '0 3 24 24' : '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, Board.svg('path', { d: ICONS[name] }));
 const button = (label, onclick, cls = '', props = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...props }, label);
@@ -98,6 +98,15 @@ function form(fields, submit, fn) {
     } finally { send.disabled = false; }
   } }, fields, error, send);
 }
+/** Felder für Vorname, Nachname und Verein. p: bisherige Angaben, own: die eigenen Daten (der Browser darf sie vorschlagen). */
+function personFields(p = {}, own = false) {
+  const list = 'l' + Math.random().toString(36).slice(2);
+  return [h('div', { class: 'pair' }, field('Vorname', { name: 'name', value: p.first, maxlength: 30, required: true, autocomplete: own ? 'given-name' : 'off' }),
+    field('Nachname', { name: 'last', value: p.last, maxlength: 30, autocomplete: own ? 'family-name' : 'off' })),
+  field('Spitzname', { name: 'nick', value: p.nick, maxlength: 20, autocomplete: own ? 'nickname' : 'off' }, 'Steht im Spiel und im Turnier statt des ganzen Namens'),
+  field('Verein', { name: 'club', value: p.club, maxlength: 40, autocomplete: 'off', list }),
+  h('datalist', { id: list }, [...new Set(players.map(x => x.club).filter(Boolean))].sort().map(c => h('option', { value: c })))];
+}
 /** Auswahl aus wenigen Möglichkeiten. options: [[Wert, Beschriftung], ...] */
 function choice(label, options, value, onchange) {
   const name = 'c' + Math.random().toString(36).slice(2);
@@ -109,17 +118,26 @@ function select(label, options, value, onchange) {
   return h('label', { class: 'select' }, h('span', {}, label), el);
 }
 
-const nameOf = id => (players.find(p => p.id === id) || { name: 'Gelöschter Spieler' }).name;
+const fullName = id => (players.find(p => p.id === id) || { name: 'Gelöschter Spieler' }).name;
+/** Name im Spiel und im Turnier: der Spitzname, sonst der ganze Name. */
+const nameOf = id => (players.find(p => p.id === id) || {}).nick || fullName(id);
+const nickText = p => p.nick && `„${p.nick}“`;
+/** Profilbild und Vereinslogo eines Spielers, soweit vorhanden. Der Name steht immer daneben, deshalb ohne Alternativtext. */
+const picture = (p, kind) => p && p[kind] && h('img', { class: kind, src: `/api/players/${p.id}/${kind}?v=${p[kind]}`, alt: '', decoding: 'sync' });
+const photoOf = id => picture(players.find(p => p.id === id), 'photo');
+const picturesOf = id => [photoOf(id), picture(players.find(p => p.id === id), 'logo')];
+const clubLogo = () => club && h('img', { class: 'logo club', src: '/api/club-logo?v=' + club, alt: 'Vereinslogo' });
 const dateOf = (s, time = true) => new Date(s * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) });
 const timeOf = s => new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 /** Spieler oder Team, zu dem "id" in diesem Spiel gehört. g: Spiel vom Server oder gerechnetes Spiel. */
+const clubOf = id => { const p = players.find(x => x.id === id); return p && p.club ? h('small', { class: 'verein' }, p.club) : ''; };
 const sideName = (g, id) => ((g.config.teams || []).find(t => t.includes(id)) || [id]).map(nameOf).join(' & ');
 function outcome(g, winners) {
   const names = [...new Set(winners.map(id => sideName(g, id)))];
   return names.length > 1 ? `Unentschieden: ${names.join(' und ')}` : `${names[0]} ${g.config.teams ? 'gewinnen' : 'gewinnt'}`;
 }
 const gameKind = g => (g.mode === 'x01' ? String(g.config.start) : g.mode === 'cricket' && g.config.random ? 'Cricket mit Zufallszahlen' : MODES[g.mode]);
-const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '');
+const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board ? `, Scheibe ${g.board}` : '');
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 
 // ---------- Seitenaufbau ----------
@@ -128,22 +146,25 @@ const NAV = [['#', 'Spielen'], ['#turniere', 'Turniere'], ['#verlauf', 'Verlauf'
 function page(current, title, ...body) {
   app.className = '';
   app.replaceChildren(
-    h('header', { class: 'top' }, h('a', { href: '#', class: 'brand' }, 'Dartsboard'),
+    h('header', { class: 'top' }, brand(),
       h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, text))),
       h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
+        user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
 }
+const brand = () => h('a', { href: '#', class: 'brand' }, clubLogo(), 'Dartsboard');
 async function logout() { await api('POST', 'logout'); user = null; go('#'); route(); }
 const loading = () => h('p', { class: 'quiet' }, 'Wird geladen …');
 
 // ---------- Anmeldung und Einladung ----------
 
+const PASSWORD_HINT = 'Mindestens 12 Zeichen, am besten mehrere zufällige Wörter';
 function gate(title, ...body) {
   app.className = 'gate';
   const { root } = Board.draw();
   root.setAttribute('aria-hidden', 'true');
-  app.replaceChildren(h('div', { class: 'gate-board' }, root), h('main', {}, h('p', { class: 'brand' }, 'Dartsboard'), h('h1', {}, title), ...body));
+  app.replaceChildren(h('div', { class: 'gate-board' }, root), h('main', {}, h('p', { class: 'brand' }, clubLogo(), 'Dartsboard'), h('h1', {}, title), ...body));
 }
 function viewLogin() {
   gate('Anmelden', form([
@@ -159,14 +180,14 @@ async function viewInvite(token) {
     gate('Dieser Link geht nicht mehr', h('p', {}, e.message), button('Zur Anmeldung', () => go('#')));
     return;
   }
-  const password = field('Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 10, required: true }, 'Mindestens 10 Zeichen');
+  const password = field('Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12, required: true }, PASSWORD_HINT);
   const done = async d => { await api('POST', 'invite/accept', { ...d, token }); history.replaceState(null, '', '#'); await start(); };
   if (info.reset) {
     gate('Neues Passwort', h('p', {}, `Für den Benutzernamen ${info.username}.`), form([password], 'Passwort speichern', done));
     return;
   }
   gate('Willkommen', h('p', {}, 'Lege deinen Zugang an. Unter deinem Namen erscheinst du in den Spielen.'), form([
-    field('Name', { name: 'name', maxlength: 30, autocomplete: 'nickname', required: true, value: info.name === 'Admin' ? '' : info.name }),
+    personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick }, true),
     field('Benutzername', { name: 'username', minlength: 3, maxlength: 40, autocomplete: 'username', autocapitalize: 'none', required: true }, 'Zum Anmelden, ohne Leerzeichen'),
     password,
   ], 'Zugang anlegen', done));
@@ -180,9 +201,9 @@ async function viewRequest(token) {
     return;
   }
   gate('Zugang anfragen', h('p', {}, 'Deine Anfrage wird geprüft. Sobald sie freigegeben ist, meldest du dich mit diesen Angaben an.'), form([
-    field('Name', { name: 'name', maxlength: 30, autocomplete: 'nickname', required: true }, 'So erscheinst du in den Spielen'),
+    personFields({}, true),
     field('Benutzername', { name: 'username', minlength: 3, maxlength: 40, autocomplete: 'username', autocapitalize: 'none', required: true }, 'Zum Anmelden, ohne Leerzeichen'),
-    field('Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 10, required: true }, 'Mindestens 10 Zeichen'),
+    field('Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12, required: true }, PASSWORD_HINT),
   ], 'Anfrage senden', async d => {
     await api('POST', 'request', { ...d, token });
     gate('Anfrage gesendet', h('p', {}, 'Nach der Freigabe kannst du dich mit deinem Benutzernamen und Passwort anmelden.'), button('Zur Anmeldung', () => go('#'), 'primary'));
@@ -205,7 +226,7 @@ async function viewHome() {
   try {
     const [{ open }, state] = await Promise.all([api('GET', 'games'), api('GET', 'state')]);
     if (state.user) ({ user, players } = state);
-    if (state.requests) waiting.append(h('a', { class: 'btn primary wide', href: '#konto' }, state.requests === 1 ? 'Eine Zugangsanfrage wartet' : `${state.requests} Zugangsanfragen warten`));
+    if (state.requests) waiting.append(h('a', { class: 'btn primary wide', href: '#verwaltung' }, state.requests === 1 ? 'Eine Zugangsanfrage wartet' : `${state.requests} Zugangsanfragen warten`));
     api('GET', 'tournaments').then(({ tournaments }) => {
       const list = tournaments.map(t => [t, Tournament.plan(t)]).filter(([, p]) => !p.done);
       if (list.length) cups.append(h('h2', {}, list.length === 1 ? 'Laufendes Turnier' : 'Laufende Turniere'), h('div', { class: 'running' }, list.map(tournamentCard)));
@@ -260,10 +281,10 @@ function lineup(get, on, mark = () => '') {
   function render(focus) {
     const ids = get();
     list.replaceChildren(...ids.map((id, i) => {
-      const name = nameOf(id);
+      const name = fullName(id), p = players.find(x => x.id === id) || {}, about = [nickText(p), p.club].filter(Boolean).join(', ');
       const row = h('li', { 'data-id': id },
         h('span', { class: 'grip', title: 'Ziehen zum Verschieben', onpointerdown: ev => drag(ev, id, row) }, icon('grip')),
-        h('span', { class: 'who' }, name, mark(id) && h('small', {}, mark(id))),
+        picturesOf(id), h('span', { class: 'who' }, name, about && h('small', {}, about), mark(id) && h('small', {}, mark(id))),
         iconButton('up', `${name} nach oben`, () => { move(id, i - 1); render(id + 'up'); }, { disabled: i === 0, 'data-f': id + 'up' }),
         iconButton('down', `${name} nach unten`, () => { move(id, i + 1); render(id + 'down'); }, { disabled: i === ids.length - 1, 'data-f': id + 'down' }),
         iconButton('x', `${name} rausnehmen`, () => { on.remove(id); render(); }));
@@ -275,15 +296,16 @@ function lineup(get, on, mark = () => '') {
     if (focus) { const el = list.querySelector(`[data-f="${focus}"]`); if (el) el.focus(); }
   }
   render();
-  const name = h('input', { 'aria-label': 'Name des neuen Spielers', placeholder: 'Neuer Name', maxlength: 30, enterkeyhint: 'done' });
+  const name = h('input', { 'aria-label': 'Vorname des neuen Spielers', placeholder: 'Vorname', maxlength: 30, required: true, autocomplete: 'off' });
+  const last = h('input', { 'aria-label': 'Nachname des neuen Spielers', placeholder: 'Nachname', maxlength: 30, autocomplete: 'off', enterkeyhint: 'done' });
   const create = h('form', { class: 'inline', onsubmit: attempt(async ev => {
     ev.preventDefault();
-    const res = await api('POST', 'players', { name: name.value });
+    const res = await api('POST', 'players', { name: name.value, last: last.value });
     players = res.players;
-    name.value = '';
+    name.value = last.value = '';
     on.add(res.id);
     render();
-  }) }, name, h('button', { class: 'btn' }, 'Anlegen'));
+  }) }, name, last, h('button', { class: 'btn' }, 'Anlegen'));
   return { el: h('div', {}, list, pool, create), render };
 }
 
@@ -508,7 +530,7 @@ async function viewGame(id) {
           on && h('button', { type: 'button', class: 'tf-out', 'aria-label': 'Daneben', onclick: () => push('M') }, 'OUT'),
           h('div', { class: 'tf-cells' }, cells));
       });
-      el.replaceChildren(h('div', { class: 'tf-status', 'aria-live': 'polite' }, h('strong', {}, nameOf(game.cur)), throwBoxes(game), lastTurn(game)), ...rows);
+      el.replaceChildren(h('div', { class: 'tf-status', 'aria-live': 'polite' }, h('strong', { class: 'faces' }, picturesOf(game.cur), nameOf(game.cur)), throwBoxes(game), lastTurn(game)), ...rows);
       queueMicrotask(() => el.querySelector('.tf-row.on')?.scrollIntoView({ block: 'nearest' }));
     }
     return { el, update };
@@ -553,7 +575,7 @@ async function viewGame(id) {
   const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
   if (!kinds.some(k => k[0] === kind)) kind = 'board';
   entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, shots, undoButton, nextButton));
-  app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), title, net,
+  app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), clubLogo(), title, net,
     iconButton('people', 'Spieler und Spiel ändern', manage)), scores, entry);
 
   function manage() {
@@ -639,7 +661,10 @@ async function viewGame(id) {
       const t = await api('GET', 'tournaments/' + g.tournament), m = Tournament.plan(t).matches.find(x => x.key === g.match);
       if (!m || !box.isConnected) return;
       const standing = `${cupName(t, m.a)} ${m.legs[0]} : ${m.legs[1]} ${cupName(t, m.b)}`;
-      if (m.winner) box.replaceChildren(h('p', {}, h('strong', {}, `${m.name}: ${standing}`)), toPlan('primary wide'));
+      // Am Tablet neben der Scheibe geht es ohne Umweg über den Plan mit der nächsten Paarung weiter
+      const slot = m.winner && Tournament.plan(t).boards.find(b => b.nr === g.board), next = slot && slot.match;
+      if (m.winner) box.replaceChildren(h('p', {}, h('strong', {}, `${m.name}: ${standing}`)),
+        ...(next && !next.open ? [h('p', {}, `Als Nächstes an Scheibe ${slot.nr}: ${cupName(t, next.a)} gegen ${cupName(t, next.b)}`), button('Nächstes Spiel starten', attempt(() => startMatch(t, next)), 'primary wide')] : []), toPlan(next && !next.open ? 'wide' : 'primary wide'));
       else box.replaceChildren(h('p', {}, h('strong', {}, standing)), button('Nächstes Leg', attempt(() => startMatch(t, m)), 'primary wide'), toPlan('wide'));
     })().catch(() => {});
     return box;
@@ -684,7 +709,7 @@ function drawScores(game) {
         : game.mode === 'clock' ? ({ any: 'Jedes Feld zählt', jump: 'Doppel und Triple springen', double: 'Nur Doppel', triple: 'Nur Triple' })[game.config.rule]
           : `${cur.fox ? 'Fuchs' : `Jäger, ${game.players.get(game.config.fox).pos - cur.pos} Felder dahinter`}${game.config.hits > 1 ? `, Treffer ${cur.hits} von ${game.config.hits}` : ''}`;
     }
-    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name' }, nameOf(cur.id)), h('div', { class: 'big' }, big),
+    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name faces' }, picturesOf(cur.id), h('span', {}, nameOf(cur.id), clubOf(cur.id))), h('div', { class: 'big' }, big),
       throwBoxes(game), h('div', { class: 'note' }, note), game.mode === 'x01' && h('div', { class: 'sum' }, turnScore ? `+${turnScore}` : ''), lastTurn(game)));
   }
   if (game.mode === 'cricket') out.push(cricketTable(game));
@@ -693,7 +718,7 @@ function drawScores(game) {
     out.push(h('ol', { class: 'others' }, game.sides().map(p => {
       const last = game.sideTurns(p).filter(t => t !== game.turn).at(-1), on = !game.over && game.members(p.id).includes(game.cur);
       return h('li', { class: (on ? 'cur' : '') + (game.winners.includes(p.id) ? ' won' : ''), 'aria-current': on ? 'true' : null },
-        h('span', {}, sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, last ? turnText(last) : ''), h('b', {}, value(p)));
+        h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, last ? turnText(last) : ''), h('b', {}, value(p)));
     })));
   }
   return out;
@@ -851,7 +876,7 @@ async function viewReport(id) {
       }), 'primary'),
       g.tournament && button('Zum Turnier', () => go('#turnier/' + g.tournament)),
       g.mine && button('Spiel löschen', () => askDelete(g))),
-    h('ol', { class: 'ranking' }, ranked.map(p => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
+    h('ol', { class: 'ranking' }, ranked.map(p => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, game.members(p.id).map(picturesOf), sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
     lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme'),
       lineChart(lines, { xText: v => (v ? `Aufnahme ${v}` : 'Start'), label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
     all.length > 0 && h('section', {}, h('h2', {}, 'Kennzahlen'), table(['', ...all.map(p => nameOf(p.id))],
@@ -884,6 +909,7 @@ async function viewHistory() {
 // ---------- Turniere ----------
 
 const KINDS = { ko: 'K.-o.', league: 'Jeder gegen jeden' };
+const BOARDS = [1, 2, 3, 4, 5, 6, 7, 8].map(n => [n, n]);
 const legsText = n => (n === 1 ? 'ein Leg pro Spiel' : `${n} Gewinnlegs`);
 /** Teilnehmer im Turnierplan: ein Spieler oder im Doppel beide Partner. */
 const cupName = (t, id) => Tournament.team(t, id).map(nameOf).join(' & ');
@@ -894,10 +920,10 @@ function tournamentCard([t, p]) {
   return h('a', { href: '#turnier/' + t.id }, h('strong', {}, t.name), h('span', {}, `${KINDS[t.kind]}, ${gameKind(t)}, ${t.doubles ? `${t.players.length / 2} Teams` : `${t.players.length} Spieler`}`),
     h('em', {}, p.done ? winnerText(t, p) : `${played} von ${all} gespielt`));
 }
-async function startMatch(t, m) {
+async function startMatch(t, m, board = m.board) {
   const config = { ...t.config, players: Tournament.throwing(t, m) };
   if (config.random) config.numbers = Darts.randomCricket();
-  const { id } = await api('POST', 'games', { mode: t.mode, config, tournament: t.id, match: m.key });
+  const { id } = await api('POST', 'games', { mode: t.mode, config, tournament: t.id, match: m.key, ...(t.boards > 1 ? { board } : {}) });
   go('#spiel/' + id);
 }
 
@@ -912,7 +938,7 @@ async function viewTournaments() {
 }
 
 function viewTournamentSetup() {
-  const c = { kind: 'ko', doubles: false, game: '501', in: 'single', out: 'double', legs: 2, third: true, ...store.get('config-cup', {}) };
+  const c = { kind: 'ko', doubles: false, game: '501', in: 'single', out: 'double', legs: 2, boards: 1, third: true, ...store.get('config-cup', {}) };
   let ids = store.get('lineup', []).filter(id => players.some(p => p.id === id));
   const options = h('div', { class: 'options' }), note = h('p', { class: 'quiet' });
   const name = h('input', { id: 'cup-name', maxlength: 60, value: `Turnier ${new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}` });
@@ -924,6 +950,7 @@ function viewTournamentSetup() {
       +c.game && choice('Ausmachen', [['double', 'Doppel'], ['master', 'Doppel oder Triple'], ['single', 'Beliebig']], c.out, v => { c.out = v; }),
       +c.game && choice('Anfangen', [['single', 'Beliebig'], ['double', 'Mit Doppel']], c.in, v => { c.in = v; }),
       choice('Gewinnlegs pro Spiel', [1, 2, 3, 4, 5].map(n => [n, n]), c.legs, v => { c.legs = v; }),
+      choice('Scheiben', BOARDS, c.boards, v => { c.boards = v; }),
       c.kind === 'ko' && choice('Spiel um Platz 3', [[true, 'Ja'], [false, 'Nein']], c.third, v => { c.third = v; })].filter(Boolean));
     explain();
   }
@@ -945,7 +972,7 @@ function viewTournamentSetup() {
   const begin = attempt(async () => {
     const mode = +c.game ? 'x01' : 'cricket';
     const config = mode === 'x01' ? { start: +c.game, in: c.in, out: c.out } : { random: c.game === 'zufall', numbers: Darts.CRICKET };
-    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, third: c.third, doubles: c.doubles, players: ids });
+    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, boards: c.boards, third: c.third, doubles: c.doubles, players: ids });
     store.set('config-cup', c);
     store.set('lineup', ids);
     go('#turnier/' + id);
@@ -978,12 +1005,35 @@ async function viewTournament(id) {
     return h('span', { class: 'side' + (m.winner && m.winner === p ? ' won' : '') }, h('span', {}, p ? who(p) : m.bye ? 'Freilos' : 'Noch offen'),
       h('b', {}, m.bye || !p || !m.a || !m.b ? '' : m.walkover ? (m.winner === p ? 'kampflos' : '') : m.legs[i]));
   };
-  const matchCard = m => h('button', { type: 'button', class: 'match' + (m.open && !m.winner ? ' live' : ''), disabled: m.bye || !m.a || !m.b, onclick: () => details(m) }, side(m, 0), side(m, 1));
+  const matchCard = m => h('button', { type: 'button', class: 'match' + (m.open && !m.winner ? ' live' : ''), disabled: m.bye || !m.a || !m.b, onclick: () => details(m) },
+    t.boards > 1 && m.board && m.open && h('span', { class: 'at' }, `Scheibe ${m.board}`), side(m, 0), side(m, 1));
+  /** Starten im Einzelfenster der Paarung. Bei mehreren Scheiben wählt man eine freie aus. */
+  function starter(m) {
+    if (m.winner) return null;
+    if (m.open || t.boards < 2 || m.games.length && m.board) {
+      return button(m.open ? 'Weiterspielen' : m.board ? `Auf Scheibe ${m.board} weiterspielen` : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary');
+    }
+    const p = Tournament.plan(t), busy = [m.a, m.b].filter(x => p.playing.has(x)), free = p.boards.filter(b => !b.busy).map(b => b.nr);
+    if (busy.length && !m.games.length) return h('p', { class: 'quiet' }, `${busy.map(who).join(' und ')}: noch in einem anderen Spiel. Danach lässt sich dieses starten.`);
+    if (!free.length) return h('p', { class: 'quiet' }, 'Alle Scheiben sind belegt. Sobald eine frei ist, lässt sich dieses Spiel starten.');
+    let board = free.includes(m.board) ? m.board : free[0];
+    return [choice('Scheibe', free.map(n => [n, n]), board, v => { board = v; }), button('Spiel starten', attempt(() => startMatch(t, m, board)), 'primary')];
+  }
+  const versus = m => `${who(m.a)} gegen ${who(m.b)}`, stand = m => m.name + (m.legs[0] + m.legs[1] ? `, ${m.legs.join(' : ')}` : '');
+  /** Je Scheibe, was dort läuft oder als Nächstes kommt. */
+  const boardCard = ({ nr, match: m, busy }) => h('li', { class: busy ? 'live' : '' }, h('strong', {}, `Scheibe ${nr}`),
+    h('span', {}, m ? versus(m) : 'Frei', h('small', {}, m ? stand(m) : 'Gerade ist keine Paarung bereit.')),
+    m && button(m.open ? 'Weiterspielen' : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
+  function changeBoards() {
+    let n = t.boards;
+    const el = dialog('Scheiben', h('div', { class: 'stack' }, choice('So viele Spiele laufen gleichzeitig', BOARDS, n, v => { n = v; }),
+      button('Speichern', attempt(async () => { t = await api('PUT', `tournaments/${id}/boards`, { boards: n }); shown = JSON.stringify(t); draw(); el.close(); }), 'primary')));
+  }
   function details(m) {
     const el = dialog(m.name, h('p', {}, h('strong', {}, `${who(m.a)} ${m.legs[0]} : ${m.legs[1]} ${who(m.b)}`), m.walkover ? `, ${who(m.winner)} ${wins(t)} kampflos` : ''),
       m.games.length > 0 && h('ul', { class: 'people' }, m.games.map((g, i) => h('li', {}, h('span', {}, `Leg ${i + 1}: ${who(g.winner)}`), button('Auswertung', () => go('#auswertung/' + g.id), 'small')))),
       h('div', { class: 'stack' },
-        !m.winner && button(m.open ? 'Weiterspielen' : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary'),
+        starter(m),
         t.mine && !m.winner && [m.a, m.b].map(p => button(`${who(p)} ${wins(t)} kampflos`, () => { el.close(); confirmDialog('Kampflos werten?', `${who(p)} ${wins(t)}, ohne dass zu Ende gespielt wird. Das lässt sich zurücknehmen.`, 'Kampflos werten', () => walkover(m, p)); })),
         t.mine && m.walkover && button('Kampflosen Sieg zurücknehmen', attempt(async () => { await walkover(m, null); el.close(); }))));
   }
@@ -993,18 +1043,19 @@ async function viewTournament(id) {
     draw();
   }
   function draw() {
-    const p = Tournament.plan(t), next = [...p.running, ...p.ready], scroll = document.querySelector('.bracket'), left = scroll ? scroll.scrollLeft : 0, top = window.scrollY;
-    page('#turniere', t.name, h('p', { class: 'quiet' }, `${KINDS[t.kind]}${t.doubles ? ' im Doppel' : ''}, ${gameKind(t)}, ${legsText(t.legs)}`),
+    const p = Tournament.plan(t), many = t.boards > 1, next = many ? [...p.running, ...p.ready].filter(m => !m.board) : [...p.running, ...p.ready], scroll = document.querySelector('.bracket'), left = scroll ? scroll.scrollLeft : 0, top = window.scrollY;
+    page('#turniere', t.name, h('p', { class: 'quiet' }, `${KINDS[t.kind]}${t.doubles ? ' im Doppel' : ''}, ${gameKind(t)}, ${legsText(t.legs)}${many ? `, ${t.boards} Scheiben` : ''}`),
       p.winners.length > 0 && h('div', { class: 'champion' }, h('strong', {}, winnerText(t, p)), t.kind === 'ko' && h('span', {}, p.places.slice(1).map(([n, x]) => `${n}. ${who(x)}`).join(', '))),
-      next.length > 0 && h('section', {}, h('h2', {}, 'Als Nächstes'), h('ul', { class: 'upnext' }, next.slice(0, 6).map(m => h('li', {}, h('span', {}, `${who(m.a)} gegen ${who(m.b)}`, h('small', {}, m.name + (m.legs[0] + m.legs[1] ? `, ${m.legs.join(' : ')}` : ''))),
-        button(m.open ? 'Weiterspielen' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
+      many && !p.done && h('section', {}, h('h2', {}, 'An den Scheiben'), h('ul', { class: 'boards' }, p.boards.map(boardCard))),
+      next.length > 0 && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.slice(0, 6).map(m => h('li', {}, h('span', {}, versus(m), h('small', {}, stand(m))),
+        many ? button('Ansehen', () => details(m), 'small') : button(m.open ? 'Weiterspielen' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
       next.length > 6 && h('p', { class: 'quiet' }, `Danach sind noch ${next.length - 6} weitere Spiele bereit, du findest sie im Plan.`)),
       p.table && h('section', {}, h('h2', {}, 'Tabelle'), table(['Platz', t.doubles ? 'Team' : 'Spieler', 'Spiele', 'Siege', 'Legs'], p.table.map(r => [r.place, who(r.id), r.played, r.wins, `${r.plus}:${r.minus}`]), 'standings')),
       h('section', {}, h('h2', {}, t.kind === 'ko' ? 'Turnierbaum' : 'Alle Spiele'), t.kind === 'ko'
         ? h('div', { class: 'bracket' + (t.doubles ? ' doubles' : ''), tabindex: 0, role: 'group', 'aria-label': 'Turnierbaum, seitlich scrollen' }, p.rounds.map((r, i) => h('div', { class: 'round' }, h('h3', {}, r.name), h('div', { class: 'ties' }, r.matches.map(matchCard)),
           p.third && i === p.rounds.length - 1 && h('div', { class: 'third' }, h('h3', {}, p.third.name), matchCard(p.third)))))
         : h('div', { class: 'rounds' + (t.doubles ? ' doubles' : '') }, p.rounds.map(r => h('div', { class: 'stack' }, h('h3', {}, r.name), r.matches.map(matchCard))))),
-      t.mine && h('div', { class: 'actions left' }, button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
+      t.mine && h('div', { class: 'actions left' }, !p.done && button('Scheiben ändern', changeBoards), button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
     const bracket = document.querySelector('.bracket');
     if (bracket) bracket.scrollLeft = left;
     window.scrollTo(0, top);
@@ -1088,7 +1139,7 @@ function exportCsv(games) {
   const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const rows = [['Datum', 'Spiel', 'Spielart', 'Spieler', 'Aufnahme', 'Dart', 'Feld', 'Punkte des Felds', 'Punkte der Aufnahme', 'Überworfen']];
   for (const { g, game } of games) for (const p of game.players.values()) p.turns.forEach((t, i) => {
-    const base = [dateOf(g.started), g.id, gameTitle(g), nameOf(p.id), i + 1], end = [t.score, t.bust ? 'ja' : 'nein'];
+    const base = [dateOf(g.started), g.id, gameTitle(g), fullName(p.id), i + 1], end = [t.score, t.bust ? 'ja' : 'nein'];
     if (t.sum !== undefined) rows.push([...base, '1 bis 3', 'Summe', t.sum, ...end]);
     t.darts.forEach((d, j) => rows.push([...base, j + 1, Board.speak(d.e), d.s, ...end]));
   });
@@ -1097,13 +1148,52 @@ function exportCsv(games) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// ---------- Bilder ----------
+
+/** Rechnet ein ausgewähltes Bild klein: das Profilbild quadratisch aus der Mitte, ein Logo im Ganzen. */
+async function shrink(file, square) {
+  let image;
+  try { image = await createImageBitmap(file); } catch { throw new Failure('Dieses Bild lässt sich nicht öffnen. Bitte ein JPG, PNG oder WebP nehmen.'); }
+  const { width: w, height: hh } = image, cut = square ? Math.min(w, hh) : 0;
+  for (let size = square ? 192 : 256; size >= 64; size -= 32) {
+    const scale = Math.min(1, size / Math.max(w, hh)), side = square ? [size, size] : [w * scale, hh * scale].map(v => Math.max(1, Math.round(v)));
+    const canvas = h('canvas', { width: side[0], height: side[1] }), ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    if (square) ctx.drawImage(image, (w - cut) / 2, (hh - cut) / 2, cut, cut, 0, 0, size, size);
+    else ctx.drawImage(image, 0, 0, ...side);
+    const data = canvas.toDataURL('image/png').split(',')[1];
+    if (data.length < 250000) return data; // Grenze des Servers: 190.000 Bytes, in dieser Schreibweise 253.000 Zeichen
+  }
+  throw new Failure('Dieses Bild lässt sich nicht verkleinern. Bitte ein anderes nehmen.');
+}
+/** Zeile mit Vorschau zum Hochladen, Ersetzen und Entfernen. show() liefert das Bild oder nichts, saved(Antwort) übernimmt die Änderung. */
+function pictureRow(label, hint, path, square, show, saved) {
+  const row = h('div', { class: 'picture-row' });
+  const draw = () => {
+    const now = show(), input = h('input', { type: 'file', class: 'sr', accept: 'image/png,image/jpeg,image/webp', 'aria-label': `${label} auswählen`, onchange: attempt(async () => {
+      if (!input.files[0]) return;
+      saved(await api('PUT', path, { data: await shrink(input.files[0], square) }));
+      draw();
+      toast(`${label} gespeichert`);
+    }) });
+    row.replaceChildren(now || h('span', { class: 'blank' + (square ? ' round' : '') }), h('span', {}, h('strong', {}, label), h('small', {}, hint)),
+      h('label', { class: 'btn small' }, input, now ? 'Ersetzen' : 'Auswählen'),
+      now ? button('Entfernen', attempt(async () => { saved(await api('DELETE', path)); draw(); toast(`${label} entfernt`); }), 'small') : '');
+  };
+  draw();
+  return row;
+}
+const playerPictures = (id, saved = () => {}) => [['photo', 'Profilbild', 'Wird quadratisch zugeschnitten'], ['logo', 'Vereinslogo', 'Am besten mit durchsichtigem Hintergrund']].map(([kind, label, hint]) =>
+  pictureRow(label, hint, `players/${id}/${kind}`, kind === 'photo', () => picture(players.find(p => p.id === id), kind), res => { ({ players } = res); saved(); }));
+
 // ---------- Spieler ----------
 
 function viewPlayers() {
   const list = h('ul', { class: 'people' });
-  const draw = () => list.replaceChildren(...players.map(p => h('li', {}, h('span', {}, p.name, p.account && h('small', {}, 'mit Zugang')),
-    p.mine && button('Umbenennen', () => {
-      const el = dialog('Umbenennen', form([field('Name', { name: 'name', value: p.name, maxlength: 30, required: true })], 'Speichern', async d => {
+  const draw = () => list.replaceChildren(...players.map(p => h('li', {}, picturesOf(p.id), h('span', {}, p.name, (p.nick || p.club || p.account) && h('small', {}, [nickText(p), p.club, p.account && 'mit Zugang'].filter(Boolean).join(', '))),
+    p.mine && button('Bilder', () => dialog(`Bilder von ${p.name}`, h('div', { class: 'stack' }, playerPictures(p.id, draw))), 'small'),
+    p.mine && button('Bearbeiten', () => {
+      const el = dialog('Spieler bearbeiten', form(personFields(p), 'Speichern', async d => {
         players = (await api('PUT', 'players/' + p.id, d)).players;
         el.close();
         draw();
@@ -1112,14 +1202,15 @@ function viewPlayers() {
     p.mine && !p.account && button('Löschen', () => confirmDialog(`${p.name} löschen?`, 'Der Spieler verschwindet aus der Auswahl und aus der Statistik. In alten Spielen steht dann „Gelöschter Spieler“. Das geht nicht rückgängig.', 'Löschen',
       async () => { players = (await api('DELETE', 'players/' + p.id)).players; draw(); }), 'small'))));
   draw();
-  const name = h('input', { 'aria-label': 'Name', placeholder: 'Name', maxlength: 30, required: true });
-  page('#spieler', 'Spieler', h('form', { class: 'inline', onsubmit: attempt(async ev => {
-    ev.preventDefault();
-    players = (await api('POST', 'players', { name: name.value })).players;
-    name.value = '';
-    draw();
-    toast('Spieler angelegt');
-  }) }, name, h('button', { class: 'btn primary' }, 'Spieler anlegen')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.'), list);
+  const create = () => {
+    const el = dialog('Neuer Spieler', form(personFields(), 'Spieler anlegen', async d => {
+      players = (await api('POST', 'players', d)).players;
+      el.close();
+      draw();
+      toast('Spieler angelegt');
+    }));
+  };
+  page('#spieler', 'Spieler', h('div', { class: 'actions left' }, button('Neuer Spieler', create, 'primary')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.'), list);
 }
 
 // ---------- Konto und Zugänge ----------
@@ -1185,29 +1276,36 @@ function rolePicker(role, onchange) {
   return h('div', { class: 'stack' }, select('Rolle', ROLES, role, v => { explain(v); onchange(v); }), hint);
 }
 async function viewAccount() {
-  const admin = h('div', { class: 'admin' });
   page('#konto', 'Dein Zugang', h('section', { class: 'narrow' }, form([
-    field('Name', { name: 'name', value: user.name, maxlength: 30, required: true, autocomplete: 'nickname' }),
+    personFields(players.find(p => p.id === user.player) || { first: user.name }, true),
     field('Benutzername', { name: 'username', value: user.username, required: true, autocomplete: 'username', autocapitalize: 'none' }),
-    field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password' }, 'Leer lassen, wenn es bleiben soll'),
+    field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12 }, `Leer lassen, wenn es bleiben soll. ${PASSWORD_HINT}`),
     field('Bisheriges Passwort', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
   ], 'Änderungen speichern', async d => { await api('POST', 'account', d); await start(); toast('Änderungen gespeichert'); }),
+  user.player && h('div', { class: 'device' }, h('h2', {}, 'Deine Bilder'), playerPictures(user.player), h('p', { class: 'quiet' }, 'Alle Mitspieler sehen sie neben deinem Namen.')),
   button('Abmelden', attempt(logout), 'wide'),
   h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set),
-    !installed && button('Als App installieren', attempt(installApp), 'wide'))), admin);
-  if (!user.inviter) return;
+    !installed && button('Als App installieren', attempt(installApp), 'wide'))));
+}
+
+// ---------- Verwaltung (Admin; Einladungen und Anfragen auch, wer einladen darf) ----------
+
+async function viewAdmin() {
+  if (!user.inviter) { go('#konto'); return; }
+  const admin = h('div', { class: 'admin' }, loading());
+  page('#verwaltung', 'Verwaltung', admin);
   const load = attempt(async () => {
     const data = await api('GET', 'admin');
     let who = '', role = 'user';
-    const name = h('input', { id: 'invite-name', maxlength: 30, required: true });
+    const name = h('input', { id: 'invite-name', maxlength: 30, required: true, autocomplete: 'off' }), last = h('input', { id: 'invite-last', maxlength: 30, autocomplete: 'off' });
     const free = players.filter(p => !p.account && p.mine);
-    const nameField = h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Name'), name);
+    const nameField = h('div', { class: 'pair' }, h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Vorname'), name), h('div', { class: 'field' }, h('label', { for: 'invite-last' }, 'Nachname'), last));
     admin.replaceChildren(!data.requests.length ? '' : h('section', {}, h('h2', {}, 'Offene Anfragen'), h('ul', { class: 'people' }, data.requests.map(q =>
       h('li', {}, h('span', {}, q.name, h('small', {}, `angefragt am ${dateOf(q.created)}`)), button('Freigeben', () => approveDialog(q, load), 'small primary'),
         button('Ablehnen', () => confirmDialog(`Anfrage von ${q.name} ablehnen?`, 'Die Anfrage wird gelöscht.', 'Ablehnen', async () => { await api('DELETE', 'admin/requests/' + q.id); await load(); }), 'small'))))),
     h('h2', {}, 'Einladen'), h('form', { class: 'narrow', onsubmit: attempt(async ev => {
       ev.preventDefault();
-      const link = await api('POST', 'admin/invites', { role, ...(who ? { player: +who } : { name: name.value }) });
+      const link = await api('POST', 'admin/invites', { role, ...(who ? { player: +who } : { name: name.value, last: last.value }) });
       showLink(link, `Einladung für ${link.name}`);
       load();
     }) }, free.length > 0 && select('Für wen', [['', 'Neue Person'], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], '', v => { who = v; nameField.hidden = !!v; name.required = !v; }),
@@ -1217,7 +1315,6 @@ async function viewAccount() {
       i.mine && button('Neuer Link', attempt(async () => { showLink(await api('POST', `admin/invites/${i.id}/renew`), `Einladung für ${i.name}`); load(); }), 'small'),
       i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small'))))) || '',
     requestSection(data, load),
-    !user.admin ? '' : h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
     !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', '))),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
@@ -1233,7 +1330,10 @@ async function viewAccount() {
             ({ players } = await api('GET', 'state'));
             load();
           }); }, 'danger')));
-      }, 'small'))))));
+      }, 'small'))))),
+    !user.admin ? '' : h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
+    !user.admin ? '' : h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
+      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })));
   });
   load();
 }
@@ -1252,7 +1352,7 @@ const PALETTES = [
   ['Violett', ['#5b3a9e', '#f23c14', '#17d32b', '#f2f0f8', '#201a30', '#1a1528', '#f0ecf8']],
 ];
 async function viewColors() {
-  if (!user.admin) { go('#konto'); return; }
+  if (!user.admin) { go('#verwaltung'); return; }
   let saved = { ...Theme.DEFAULTS }, c = {};
   const inputs = {}, warning = h('p', { class: 'error', role: 'status' });
   const sample = dark => {
@@ -1286,7 +1386,7 @@ async function viewColors() {
   });
   const palettes = PALETTES.map(([name, colors]) => button([h('span', { class: 'swatches' }, [0, 3, 5].map(i => { const s = h('i'); s.style.background = colors[i]; return s; })), name],
     () => fill(Object.fromEntries(COLOR_ROWS.map(([key], i) => [key, colors[i]]))), 'small'));
-  page('#konto', 'Farben', h('p', { class: 'quiet' }, 'Eine Vorlage wählen oder jede Farbe einzeln anpassen. Für alle sichtbar wird es erst nach dem Speichern.'),
+  page('#verwaltung', 'Farben', h('p', { class: 'quiet' }, 'Eine Vorlage wählen oder jede Farbe einzeln anpassen. Für alle sichtbar wird es erst nach dem Speichern.'),
     h('div', { class: 'palettes' }, palettes), h('div', { class: 'previews' }, samples.map(s => s.el)), warning,
     h('form', { class: 'narrow stack', onsubmit: attempt(async ev => {
       ev.preventDefault();
@@ -1296,7 +1396,7 @@ async function viewColors() {
       await updateAppIcon(res.icon);
       showIcon();
       toast('Farben gespeichert');
-    }) }, h('div', { class: 'color-rows' }, rows), h('div', { class: 'actions left' }, h('button', { class: 'btn primary' }, 'Farben speichern'), button('Änderungen verwerfen', () => fill(saved)), button('Zurück', () => go('#konto')))));
+    }) }, h('div', { class: 'color-rows' }, rows), h('div', { class: 'actions left' }, h('button', { class: 'btn primary' }, 'Farben speichern'), button('Änderungen verwerfen', () => fill(saved)), button('Zurück', () => go('#verwaltung')))));
   fill(saved);
   await attempt(async () => { saved = (await api('GET', 'state')).colors; if (location.hash === '#farben') fill(saved); })();
 }
@@ -1371,12 +1471,12 @@ function route() {
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);
   else if (name === 'turnier' && id) viewTournament(id);
-  else ({ turniere: viewTournaments, 'turnier-neu': viewTournamentSetup, farben: viewColors, verlauf: viewHistory, statistik: viewStats, spieler: viewPlayers, konto: viewAccount }[name] || viewHome)();
+  else ({ turniere: viewTournaments, 'turnier-neu': viewTournamentSetup, farben: viewColors, verlauf: viewHistory, statistik: viewStats, spieler: viewPlayers, konto: viewAccount, verwaltung: viewAdmin }[name] || viewHome)();
 }
 let offline = false;
 async function start() {
   let colors, icon;
-  try { ({ user, players = [], colors, icon } = await api('GET', 'state')); offline = false; } catch (e) {
+  try { ({ user, players = [], colors, icon, club = null } = await api('GET', 'state')); offline = false; } catch (e) {
     offline = true;
     gate('Keine Verbindung', h('p', {}, 'Der Server antwortet gerade nicht. Offene Würfe bleiben auf diesem Gerät gespeichert.'), button('Noch einmal versuchen', start, 'primary'));
     return;

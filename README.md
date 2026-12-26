@@ -4,13 +4,16 @@ Darts-Punkte zählen und auswerten, für Handy, Tablet am Board und Computer.
 Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 
 - Spiele: 301, 501, 701, 1001, Cricket (15 bis 20 und Bull) und Cricket mit ausgelosten Zahlen.
-- Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand).
+- Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand). Auf bis zu 8 Scheiben gleichzeitig, der Plan verteilt die Spiele.
 - Training: Shanghai, Around the Clock, Fuchsjagd.
 - Eingabe über Dartscheibe, Zahlenfeld, (bei 301 bis 1001) die Summe der Aufnahme oder (bei Cricket) die Tafel mit einer Zeile je Spieler, jederzeit umschaltbar.
+- Spieler mit Vorname, Nachname, Spitzname und Verein; Pflicht ist nur der Vorname. Im Spiel steht der Spitzname, wenn es einen gibt.
 - Spieler vor und während des Spiels hinzufügen, rausnehmen und verschieben. Sie bleiben gespeichert, bis man sie löscht.
+- Bilder: ein Vereinslogo für die ganze Seite (Admin), dazu je Spieler ein Profilbild und ein eigenes Vereinslogo.
 - Auswertung je Spiel und langfristig, Export aller Würfe als CSV.
 - Zugang nur über Einladungslinks, die ein Admin erstellt oder wem er das Einladen erlaubt. Wahlweise per QR-Code zum Aushängen: Damit fragt man
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
+- Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 
 ## Rollen

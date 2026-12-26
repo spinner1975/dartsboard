@@ -22,6 +22,34 @@ test('K.-o.: jede Teilnehmerzahl geht auf', () => {
     if (third && n > 3) assert.deepEqual(p.places.map(x => x[1]).slice(2).sort(), [3, 4]);
   }
 });
+test('Mehrere Scheiben: niemand wirft doppelt, angefangene Paarungen bleiben', () => {
+  assert.deepEqual(T.plan(make(8)).boards, []);
+  for (const kind of ['ko', 'league']) for (let n = 2; n <= 16; n++) for (const boards of [2, 3, 8]) {
+    const t = make(n, { kind, boards, legs: 2, third: true }), home = {};
+    for (let i = 0; ; i++) {
+      assert.ok(i < 1000, 'kein Ende');
+      const p = T.plan(t), used = p.boards.filter(b => b.match);
+      if (p.done) break;
+      assert.ok(used.length, 'Turnier hängt'); assert.equal(p.boards.length, boards);
+      const ids = used.flatMap(b => [b.match.a, b.match.b]);
+      assert.equal(new Set(ids).size, ids.length, 'jemand an zwei Scheiben');
+      for (const b of used) { if (home[b.match.key]) assert.equal(b.nr, home[b.match.key]); if (b.match.games.length || b.match.open) assert.ok(b.busy); }
+      // Abwechselnd starten und an einer beliebigen Scheibe beenden
+      const idle = used.find(b => !b.match.open);
+      if (idle && i % 3) { home[idle.match.key] = idle.nr; leg(t, idle.match, 0, 'open'); t.games.at(-1).board = idle.nr; } else {
+        const b = used.filter(x => x.match.open)[i % Math.max(1, used.filter(x => x.match.open).length)];
+        if (b) Object.assign(t.games.find(g => g.id === b.match.open), { status: 'done', winners: [i % 2 ? b.match.a : b.match.b] });
+      }
+    }
+  }
+});
+test('Weniger Scheiben: die Paarung zieht um', () => {
+  const t = make(8, { boards: 4, legs: 2 }), m = T.plan(t).boards[3].match;
+  leg(t, m, m.a); t.games.at(-1).board = 4;
+  assert.equal(T.plan(t).boards[3].match.key, m.key);
+  t.boards = 2;
+  assert.equal(T.plan(t).boards[0].match.key, m.key);
+});
 test('Gewinnlegs, Anwurf wechselt, überzählige Legs zählen nicht', () => {
   const t = make(2, { legs: 2 }), m = () => T.plan(t).matches[0];
   assert.deepEqual(T.throwing(t, m()), [1, 2]);

@@ -11,6 +11,7 @@ weitere Spieler brauchen kein Konto. Ein Spiel speichert nur Einstellungen und d
 """
 import base64
 import contextlib
+import functools
 import gzip
 import hashlib
 import hmac
@@ -44,6 +45,7 @@ MAX_REQUESTS = 50
 COOKIE = "dartsboard"
 MAX_BODY = 262144
 MAX_EVENTS = 6000
+MAX_BOARDS = 8  # Scheiben je Turnier
 MODES = ("x01", "cricket", "shanghai", "clock", "fox")
 
 SCHEMA = """
@@ -66,16 +68,20 @@ CREATE TABLE IF NOT EXISTS invites(
   inviter INTEGER NOT NULL DEFAULT 0, created_by INTEGER);
 CREATE TABLE IF NOT EXISTS tournaments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, mode TEXT NOT NULL, config TEXT NOT NULL,
-  legs INTEGER NOT NULL, third INTEGER NOT NULL, doubles INTEGER NOT NULL DEFAULT 0, players TEXT NOT NULL, walkovers TEXT NOT NULL DEFAULT '{}',
+  legs INTEGER NOT NULL, third INTEGER NOT NULL, doubles INTEGER NOT NULL DEFAULT 0, boards INTEGER NOT NULL DEFAULT 1, players TEXT NOT NULL, walkovers TEXT NOT NULL DEFAULT '{}',
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS games(
   id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT NOT NULL, config TEXT NOT NULL, events TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'open', result TEXT NOT NULL DEFAULT '{}', rev INTEGER NOT NULL DEFAULT 1,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
-  tournament INTEGER REFERENCES tournaments(id) ON DELETE SET NULL, match TEXT);
+  tournament INTEGER REFERENCES tournaments(id) ON DELETE SET NULL, match TEXT, board INTEGER);
 CREATE TABLE IF NOT EXISTS requests(
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   password TEXT NOT NULL, created INTEGER NOT NULL);
+-- Je Spieler höchstens ein Profilbild (photo) und ein Vereinslogo (logo)
+CREATE TABLE IF NOT EXISTS pictures(
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  version TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(player_id, kind));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS games_status ON games(status, started);
 """
@@ -120,6 +126,21 @@ def init_db():
         con.execute("ALTER TABLE games ADD COLUMN match TEXT")
     if "doubles" not in [c[1] for c in con.execute("PRAGMA table_info(tournaments)")]:  # aus der Zeit vor dem Doppel
         con.execute("ALTER TABLE tournaments ADD COLUMN doubles INTEGER NOT NULL DEFAULT 0")
+    if "boards" not in [c[1] for c in con.execute("PRAGMA table_info(tournaments)")]:  # aus der Zeit mit nur einer Scheibe
+        con.execute("ALTER TABLE tournaments ADD COLUMN boards INTEGER NOT NULL DEFAULT 1")
+    if "board" not in [c[1] for c in con.execute("PRAGMA table_info(games)")]:
+        con.execute("ALTER TABLE games ADD COLUMN board INTEGER")
+    for table in ("players", "invites", "requests"):  # aus der Zeit mit nur einem Namensfeld
+        if "last" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN last TEXT NOT NULL DEFAULT ''")
+            con.execute(f"ALTER TABLE {table} ADD COLUMN club TEXT NOT NULL DEFAULT ''")
+            if table == "players":  # "Anna Beispiel" aufteilen; angezeigt wird weiter derselbe Name
+                for player, name in con.execute("SELECT id, name FROM players").fetchall():
+                    if len(name.split(" ")) == 2:
+                        con.execute("UPDATE players SET last = ? WHERE id = ?", (name.split(" ")[1], player))
+    for table in ("players", "invites", "requests"):
+        if "nick" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN nick TEXT NOT NULL DEFAULT ''")
     con.execute("CREATE INDEX IF NOT EXISTS games_tournament ON games(tournament)")
     con.commit()
     con.close()
@@ -204,13 +225,50 @@ def text(data, key, label, limit, required=True):
     return value
 
 
-def new_password(data, key="password"):
-    value = data.get(key)
-    if not isinstance(value, str) or len(value) < 10:
-        raise ApiError(400, "Das Passwort braucht mindestens 10 Zeichen.")
+MIN_PASSWORD = 12
+# Wörter, die in schlechten Passwörtern den Hauptteil bilden. In langen Passwörtern mit mehr Inhalt sind sie erlaubt.
+WEAK_WORDS = """passwort password kennwort geheim secret hallo hello willkommen welcome admin administrator login anmelden test
+    dartsboard dartboard dartscheibe darts dart bullseye triple oneeighty schatz liebe ichliebedich iloveyou letmein
+    sommer winter frühling fruehling herbst weihnachten montag dienstag mittwoch donnerstag freitag samstag sonntag
+    januar februar märz maerz april juni juli august september oktober november dezember
+    fussball fußball football master monkey dragon sunshine princess superman batman computer internet deutschland""".split()
+KEY_ROWS = ("01234567890", "abcdefghijklmnopqrstuvwxyz", "qwertzuiopü", "asdfghjklöä", "yxcvbnm", "qwertyuiop", "zxcvbnm")
+NEIGHBOURS = {pair for row in KEY_ROWS for a, b in zip(row, row[1:]) for pair in (a + b, b + a)}
+LOOKALIKES = str.maketrans("013457@$!", "oieastasi")
+
+
+def easy_to_guess(password, personal=()):
+    """Reihen, Wiederholungen und bekannte Wörter oder eigene Angaben, denen kaum etwas hinzugefügt wurde."""
+    plain = "".join(c.lower()[0] for c in password)  # Länge bleibt gleich, damit die Stellen zueinander passen
+    steps = sum(a + b in NEIGHBOURS or a == b for a, b in zip(plain, plain[1:]))
+    if len(set(plain)) < 5 or steps >= 0.7 * (len(plain) - 1):
+        return True
+    if any(plain == (plain[:n] * len(plain))[:len(plain)] for n in range(1, 7)):
+        return True
+    own = [part for value in personal if isinstance(value, str) for part in re.split(r"[\W_\d]+", value.lower()) if len(part) >= 3]
+    covered = set()
+    for variant in (plain, plain.translate(LOOKALIKES)):
+        for word in WEAK_WORDS + own:
+            for hit in re.finditer(re.escape(word), variant):
+                covered.update(range(*hit.span()))
+    rest = [c for i, c in enumerate(plain) if i not in covered]
+    return bool(covered) and sum(c.isalpha() for c in rest) < 4 and len(rest) < 8
+
+
+def new_password(data, *personal):
+    """Neues Passwort prüfen; personal: Name, Benutzername und Verein, die nicht den Hauptteil bilden dürfen."""
+    value = data.get("password")
+    if not isinstance(value, str) or len(value) < MIN_PASSWORD:
+        raise ApiError(400, f"Das Passwort braucht mindestens {MIN_PASSWORD} Zeichen.")
     if len(value) > 200:
         raise ApiError(400, "Das Passwort darf höchstens 200 Zeichen lang sein.")
+    if easy_to_guess(value, personal):
+        raise ApiError(400, "Dieses Passwort ist leicht zu erraten. Gut sind mehrere zufällige Wörter hintereinander.")
     return value
+
+
+def own_words(data):
+    return [data.get(key) for key in ("name", "last", "nick", "club", "username")]
 
 
 def new_username(data):
@@ -231,27 +289,39 @@ def ensure_username_free(con, username, own_id=0):
         raise ApiError(409, "Dieser Benutzername ist schon vergeben. Bitte einen anderen wählen.")
 
 
-def player_name(data, key="name"):
-    return re.sub(r"\s+", " ", text(data, key, "Name", 30))
+def person(data):
+    """Angaben zum Spieler aus der Anfrage: (ganzer Name, Nachname, Verein, Spitzname). Pflicht ist nur der Vorname.
+    "name" in der Datenbank ist immer der ganze Name, wie er überall angezeigt wird."""
+    first, last, club, nick = (re.sub(r"\s+", " ", text(data, *field)) for field in (
+        ("name", "Vorname", 30), ("last", "Nachname", 30, False), ("club", "Verein", 40, False), ("nick", "Spitzname", 20, False)))
+    return f"{first} {last}".strip(), last, club, nick
 
 
-def ensure_player_name_free(con, name, own_id=0):
+def first_name(row):
+    return row["name"][:-len(row["last"]) - 1] if row["last"] else row["name"]
+
+
+def ensure_player_name_free(con, name, own_id=0, nick=""):
+    """Name und Spitzname dürfen niemand anderem gehören, sonst sind zwei Spieler im Spiel nicht zu unterscheiden."""
     # In Python vergleichen: SQLite unterscheidet bei Umlauten zwischen Groß und Klein.
-    for row in con.execute("SELECT id, name FROM players"):
-        if row["id"] != own_id and row["name"].casefold() == name.casefold():
-            raise ApiError(409, f"Einen Spieler namens {row['name']} gibt es schon. Bitte einen anderen Namen wählen.")
+    wanted = [value for value in (name, nick) if value]
+    for row in con.execute("SELECT id, name, nick FROM players"):
+        taken = {row["name"].casefold(), row["nick"].casefold()}
+        for value in wanted:
+            if row["id"] != own_id and value.casefold() in taken:
+                raise ApiError(409, f"Einen Spieler namens {value} gibt es schon. Bitte einen anderen Namen wählen.")
 
 
 # ---------- Einladungen und Konten ----------
 
-def create_invite(con, name, role="user", user_id=None, player_id=None, creator=None):
+def create_invite(con, name, role="user", user_id=None, player_id=None, creator=None, last="", club="", nick=""):
     token = secrets.token_urlsafe(32)
     days = RESET_DAYS if user_id else INVITE_DAYS
     con.execute("DELETE FROM invites WHERE expires < ?", (time.time(),))
     if user_id:
         con.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
-    con.execute("INSERT INTO invites(token, name, admin, inviter, user_id, player_id, expires, created_by) VALUES(?,?,?,?,?,?,?,?)",
-                (token_hash(token), name, *ROLES[role], user_id, player_id, int(time.time()) + days * 86400, creator))
+    con.execute("INSERT INTO invites(token, name, admin, inviter, user_id, player_id, expires, created_by, last, club, nick) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (token_hash(token), name, *ROLES[role], user_id, player_id, int(time.time()) + days * 86400, creator, last, club, nick))
     # Im #-Teil der Adresse landet das Token nicht in Server- oder Proxy-Protokollen.
     return {"path": f"/#einladung={token}", "base": PUBLIC_URL, "days": days, "name": name}
 
@@ -301,6 +371,7 @@ COLORS = {
     "dunkel_text": ("Schrift dunkel", "#edf3f5"),
 }
 MAX_ICON = 190_000  # Bytes
+MAX_SIDE = 512  # Pixel; winzige Dateien können sonst riesige Bilder enthalten und fremde Geräte lahmlegen
 
 
 def load_setting(con, key, default):
@@ -356,19 +427,67 @@ def missing_icon(con):
     return None if version in (standard, load_setting(con, "app_symbol", {}).get("version")) else version
 
 
-def api_icon_save(r):
+def png_from(r, label):
+    """Bild aus der Anfrage. Nur PNG: Der Browser rechnet jedes Bild vorher um, damit fallen auch Aufnahmeort und Kameradaten weg."""
     try:
         data = base64.b64decode(r.data.get("data") or "", validate=True)
     except (TypeError, ValueError):
-        raise ApiError(400, "Das App-Symbol ist ungültig.") from None
-    if len(data) > MAX_ICON or not data.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise ApiError(400, "Das App-Symbol ist ungültig.")
+        raise ApiError(400, f"{label} ist ungültig.") from None
+    sides = [int.from_bytes(data[i:i + 4], "big") for i in (16, 20)]
+    if (len(data) > MAX_ICON or len(data) < 45 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR"
+            or not all(0 < side <= MAX_SIDE for side in sides)):
+        raise ApiError(400, f"{label} ist ungültig.")
+    return data
+
+
+def api_icon_save(r):
+    data = png_from(r, "Das App-Symbol")
     with database(write=True) as con:
         version = r.data.get("version")
         if version != icon_version(load_colors(con)):
             raise ApiError(409, "Die Farben wurden inzwischen geändert.")
         save_setting(con, "app_symbol", {"version": version, "data": base64.b64encode(data).decode()})
     return {}
+
+
+# ---------- Vereinslogo der Seite ----------
+
+class Picture:
+    """Antwort, die statt JSON ein Bild liefert. Die Adresse enthält die Version, der Browser darf es also behalten."""
+    def __init__(self, data):
+        self.data = data
+
+
+def picture_version(data):
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def club_version(con):
+    return load_setting(con, "vereinslogo", {}).get("version")
+
+
+def api_club_logo(r):
+    """Auch ohne Anmeldung, denn das Logo steht auf der Anmeldeseite."""
+    with database() as con:
+        stored = load_setting(con, "vereinslogo", None)
+    if not stored:
+        raise ApiError(404, "Es gibt kein Vereinslogo.")
+    return Picture(base64.b64decode(stored["data"]))
+
+
+def api_club_logo_save(r):
+    data = png_from(r, "Das Vereinslogo")
+    with database(write=True) as con:
+        save_setting(con, "vereinslogo", {"version": picture_version(data), "data": base64.b64encode(data).decode()})
+    audit(r, "vereinslogo_gespeichert")
+    return {"club": picture_version(data)}
+
+
+def api_club_logo_delete(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM settings WHERE key = 'vereinslogo'")
+    audit(r, "vereinslogo_geloescht")
+    return {"club": None}
 
 
 def in_colors(path, body):
@@ -391,16 +510,16 @@ def in_colors(path, body):
 
 def api_state(r):
     with database() as con:
-        colors = load_colors(con)
+        colors, club = load_colors(con), club_version(con)
         icon = missing_icon(con) if r.user and r.user["admin"] else None
     if not r.user:
-        return {"user": None, "colors": colors}
+        return {"user": None, "colors": colors, "club": club}
     u = r.user
     with database() as con:
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
         return {"user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
                          "inviter": may_invite(u), "player": own["id"] if own else None}, "players": list_players(con, u),
-                "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon}
+                "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
 def api_login(r):
@@ -438,7 +557,7 @@ def api_logout(r):
 
 def api_account(r):
     """Eigenen Namen, Benutzernamen und (wenn ausgefüllt) das Passwort ändern."""
-    name = player_name(r.data)
+    name, last, club, nick = person(r.data)
     username = new_username(r.data)
     current = r.data.get("current")
     if not attempts.hit(("pw", r.user["id"]), 10):
@@ -447,7 +566,7 @@ def api_account(r):
     if not isinstance(current, str) or len(current) > 200 or not check_password(current, r.user["password"]):
         audit(r, "konto_falsches_passwort")
         raise ApiError(400, "Das bisherige Passwort stimmt nicht.")
-    password = new_password(r.data) if r.data.get("password") else None
+    password = new_password(r.data, *own_words(r.data)) if r.data.get("password") else None
     not_the_password(username, password or current)
     hashed = hash_password(password) if password else None
     with database(write=True) as con:
@@ -455,8 +574,8 @@ def api_account(r):
         con.execute("UPDATE users SET name = ?, username = ? WHERE id = ?", (name, username, r.user["id"]))
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (r.user["id"],)).fetchone()
         if own:
-            ensure_player_name_free(con, name, own["id"])
-            con.execute("UPDATE players SET name = ? WHERE id = ?", (name, own["id"]))
+            ensure_player_name_free(con, name, own["id"], nick)
+            con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (name, last, club, nick, own["id"]))
         if hashed:
             con.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, r.user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ? AND token <> ?", (r.user["id"], r.session))
@@ -467,13 +586,17 @@ def api_account(r):
 def api_invite_check(r):
     with database() as con:
         row = find_invite(con, r.data)
-        return {"name": row["name"], "username": row["username"], "reset": bool(row["user_id"])}
+        return {"name": first_name(row), "last": row["last"], "club": row["club"], "nick": row["nick"], "username": row["username"], "reset": bool(row["user_id"])}
 
 
 def api_invite_accept(r):
     with database() as con:
-        find_invite(con, r.data)  # erst prüfen, dann das teure Hashen
-    hashed = hash_password(new_password(r.data))
+        row = find_invite(con, r.data)  # erst prüfen, dann das teure Hashen
+        personal = own_words(r.data)
+        if row["user_id"]:
+            own = con.execute("SELECT name, club, nick FROM players WHERE user_id = ?", (row["user_id"],)).fetchone()
+            personal = [row["username"], *(own or ())]
+    hashed = hash_password(new_password(r.data, *personal))
     with database(write=True) as con:
         row = find_invite(con, r.data)
         if row["user_id"]:
@@ -483,20 +606,20 @@ def api_invite_accept(r):
             attempts.clear_user(row["username"].lower())
             audit(r, "passwort_per_link_gesetzt", ziel=row["username"])
         else:
-            name = player_name(r.data)
+            name, last, club, nick = person(r.data)
             username = new_username(r.data)
             not_the_password(username, r.data["password"])
             ensure_username_free(con, username)
             linked = row["player_id"] and con.execute(
                 "SELECT id FROM players WHERE id = ? AND user_id IS NULL", (row["player_id"],)).fetchone()
-            ensure_player_name_free(con, name, linked["id"] if linked else 0)
+            ensure_player_name_free(con, name, linked["id"] if linked else 0, nick)
             user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                                   (username, name, hashed, *ROLES[role_of(row)], int(time.time()))).lastrowid
             if linked:  # bisherige Würfe gehören jetzt zu diesem Konto
-                con.execute("UPDATE players SET user_id = ?, name = ? WHERE id = ?", (user_id, name, linked["id"]))
+                con.execute("UPDATE players SET user_id = ?, name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (user_id, name, last, club, nick, linked["id"]))
             else:
-                con.execute("INSERT INTO players(name, user_id, created_by, created) VALUES(?,?,?,?)",
-                            (name, user_id, user_id, int(time.time())))
+                con.execute("INSERT INTO players(name, last, club, nick, user_id, created_by, created) VALUES(?,?,?,?,?,?,?)",
+                            (name, last, club, nick, user_id, user_id, int(time.time())))
             audit(r, "konto_per_einladung_erstellt", ziel=username, rolle=role_of(row))
         con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
         active = con.execute("SELECT active FROM users WHERE id = ?", (user_id,)).fetchone()["active"]
@@ -534,7 +657,7 @@ def api_request_check(r):
 def api_request(r):
     with database() as con:
         check_request_key(con, r.data)  # erst prüfen, dann das teure Hashen
-    name, username, password = player_name(r.data), new_username(r.data), new_password(r.data)
+    (name, last, club, nick), username, password = person(r.data), new_username(r.data), new_password(r.data, *own_words(r.data))
     not_the_password(username, password)
     if not attempts.hit(("anfrage", r.client_ip()), 10):
         raise ApiError(429, "Zu viele Anfragen. Bitte in 15 Minuten noch einmal probieren.")
@@ -547,8 +670,8 @@ def api_request(r):
         ensure_username_free(con, username)
         if con.execute("SELECT 1 FROM requests WHERE username = ?", (username,)).fetchone():
             raise ApiError(409, "Dieser Benutzername ist schon vergeben. Bitte einen anderen wählen.")
-        con.execute("INSERT INTO requests(username, name, password, created) VALUES(?,?,?,?)",
-                    (username, name, hashed, int(time.time())))
+        con.execute("INSERT INTO requests(username, name, last, club, nick, password, created) VALUES(?,?,?,?,?,?,?)",
+                    (username, name, last, club, nick, hashed, int(time.time())))
     audit(r, "zugang_angefragt", ziel=username)
     return {}
 
@@ -571,14 +694,14 @@ def api_request_approve(r):
         if player is not None:
             name = free_player(con, r, player)["name"]
         else:
-            ensure_player_name_free(con, name)
+            ensure_player_name_free(con, name, nick=row["nick"])
         user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                               (row["username"], name, row["password"], *ROLES[role], int(time.time()))).lastrowid
         if player is not None:
             con.execute("UPDATE players SET user_id = ? WHERE id = ?", (user_id, player))
         else:
-            con.execute("INSERT INTO players(name, user_id, created_by, created) VALUES(?,?,?,?)",
-                        (name, user_id, user_id, int(time.time())))
+            con.execute("INSERT INTO players(name, last, club, nick, user_id, created_by, created) VALUES(?,?,?,?,?,?,?)",
+                        (name, row["last"], row["club"], row["nick"], user_id, user_id, int(time.time())))
         con.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
     audit(r, "anfrage_freigegeben", ziel=row["username"], rolle=role)
     return {"name": name}
@@ -610,7 +733,9 @@ def api_request_key_off(r):
 # ---------- Spieler ----------
 
 def list_players(con, user):
-    return [{"id": p["id"], "name": p["name"], "account": p["user_id"] is not None,
+    pictures = {(p["player_id"], p["kind"]): p["version"] for p in con.execute("SELECT player_id, kind, version FROM pictures")}
+    return [{"id": p["id"], "name": p["name"], "first": first_name(p), "last": p["last"], "club": p["club"], "nick": p["nick"], "account": p["user_id"] is not None,
+             "photo": pictures.get((p["id"], "photo")), "logo": pictures.get((p["id"], "logo")),
              "mine": bool(user["admin"]) or p["user_id"] == user["id"] or p["user_id"] is None and p["created_by"] == user["id"]}
             for p in con.execute("SELECT * FROM players ORDER BY name COLLATE NOCASE")]
 
@@ -626,22 +751,22 @@ def own_player(con, r):
 
 
 def api_player_create(r):
-    name = player_name(r.data)
+    name, last, club, nick = person(r.data)
     with database(write=True) as con:
-        ensure_player_name_free(con, name)
+        ensure_player_name_free(con, name, nick=nick)
         if con.execute("SELECT count(*) FROM players").fetchone()[0] >= 500:
             raise ApiError(400, "Mehr als 500 Spieler sind nicht möglich.")
-        new = con.execute("INSERT INTO players(name, created_by, created) VALUES(?,?,?)",
-                          (name, r.user["id"], int(time.time()))).lastrowid
+        new = con.execute("INSERT INTO players(name, last, club, nick, created_by, created) VALUES(?,?,?,?,?,?)",
+                          (name, last, club, nick, r.user["id"], int(time.time()))).lastrowid
         return {"id": new, "players": list_players(con, r.user)}
 
 
 def api_player_update(r):
-    name = player_name(r.data)
+    name, last, club, nick = person(r.data)
     with database(write=True) as con:
         row = own_player(con, r)
-        ensure_player_name_free(con, name, row["id"])
-        con.execute("UPDATE players SET name = ? WHERE id = ?", (name, row["id"]))
+        ensure_player_name_free(con, name, row["id"], nick)
+        con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (name, last, club, nick, row["id"]))
         if row["user_id"]:
             con.execute("UPDATE users SET name = ? WHERE id = ?", (name, row["user_id"]))
         return {"players": list_players(con, r.user)}
@@ -658,6 +783,35 @@ def api_player_delete(r):
         con.execute("DELETE FROM players WHERE id = ?", (row["id"],))
         audit(r, "spieler_geloescht", id=row["id"])
         return {"players": list_players(con, r.user)}
+
+
+def api_picture(kind, r):
+    with database() as con:
+        row = con.execute("SELECT data FROM pictures WHERE player_id = ? AND kind = ?", (r.arg, kind)).fetchone()
+    if not row:
+        raise ApiError(404, "Dieses Bild gibt es nicht mehr.")
+    return Picture(row["data"])
+
+
+def api_picture_save(kind, r):
+    """Ein neues Bild ersetzt das alte."""
+    data = png_from(r, "Das Bild")
+    with database(write=True) as con:
+        row = own_player(con, r)
+        con.execute("INSERT OR REPLACE INTO pictures(player_id, kind, version, data) VALUES(?,?,?,?)",
+                    (row["id"], kind, picture_version(data), data))
+        players = list_players(con, r.user)
+    audit(r, "bild_gespeichert", spieler=r.arg, art=kind)
+    return {"players": players}
+
+
+def api_picture_delete(kind, r):
+    with database(write=True) as con:
+        row = own_player(con, r)
+        con.execute("DELETE FROM pictures WHERE player_id = ? AND kind = ?", (row["id"], kind))
+        players = list_players(con, r.user)
+    audit(r, "bild_geloescht", spieler=r.arg, art=kind)
+    return {"players": players}
 
 
 # ---------- Spiele ----------
@@ -743,7 +897,7 @@ def owns_game(g, user):
 
 
 def game_out(g, user, events=True):
-    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match")}
+    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board")}
     out["config"], out["result"] = json.loads(g["config"]), json.loads(g["result"])
     out["mine"] = owns_game(g, user)
     if events:
@@ -774,7 +928,7 @@ def api_game_create(r):
     mode = r.data.get("mode")
     config = check_config(mode, r.data.get("config"))
     now = int(time.time())
-    tournament, match = r.data.get("tournament"), r.data.get("match")
+    tournament, match, board = r.data.get("tournament"), r.data.get("match"), None
     with database(write=True) as con:
         ensure_players(con, config["players"])
         if tournament is not None:
@@ -789,12 +943,21 @@ def api_game_create(r):
             for g in con.execute("SELECT id, config FROM games WHERE tournament = ? AND match = ? AND status = 'open'", (tournament, match)):
                 if set(json.loads(g["config"])["players"]) == set(config["players"]):
                     return {"id": g["id"]}
+            if t["boards"] > 1:
+                board = r.data.get("board")
+                if not is_id(board) or board > t["boards"]:
+                    raise ApiError(400, "Bitte eine Scheibe für das Spiel wählen. Fehlt die Auswahl, die Seite neu laden.")
+                for g in con.execute("SELECT config, board FROM games WHERE tournament = ? AND status = 'open'", (tournament,)):
+                    if g["board"] == board:
+                        raise ApiError(409, f"Auf Scheibe {board} läuft schon ein Spiel.")
+                    if set(json.loads(g["config"])["players"]) & set(config["players"]):
+                        raise ApiError(409, "Einer der Spieler wirft gerade an einer anderen Scheibe.")
             if t["doubles"]:
                 config["teams"] = teams
         else:
             match = None
-        new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match) VALUES(?,?,?,?,?,?,?)",
-                          (mode, json.dumps(config), r.user["id"], now, now, tournament, match)).lastrowid
+        new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match, board) VALUES(?,?,?,?,?,?,?,?)",
+                          (mode, json.dumps(config), r.user["id"], now, now, tournament, match, board)).lastrowid
     return {"id": new}
 
 
@@ -883,10 +1046,10 @@ def find_tournament(con, r):
 
 
 def tournament_out(con, t, user):
-    out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "created")}
+    out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "boards", "created")}
     out.update(third=bool(t["third"]), doubles=bool(t["doubles"]), config=json.loads(t["config"]), players=json.loads(t["players"]),
                walkovers=json.loads(t["walkovers"]), mine=bool(user["admin"]) or t["created_by"] == user["id"])
-    out["games"] = [{"id": g["id"], "match": g["match"], "status": g["status"], "players": json.loads(g["config"])["players"],
+    out["games"] = [{"id": g["id"], "match": g["match"], "board": g["board"], "status": g["status"], "players": json.loads(g["config"])["players"],
                      "winners": json.loads(g["result"]).get("winners", [])}
                     for g in con.execute("SELECT * FROM games WHERE tournament = ? ORDER BY id", (t["id"],))]
     return out
@@ -903,6 +1066,26 @@ def api_tournament_get(r):
         return tournament_out(con, find_tournament(con, r), r.user)
 
 
+def wanted_boards(value):
+    if not is_id(value) or value > MAX_BOARDS:
+        raise ApiError(400, f"Bitte 1 bis {MAX_BOARDS} Scheiben wählen.")
+    return value
+
+
+def api_tournament_boards(r):
+    """Zahl der Scheiben ändern, auch während des Turniers."""
+    boards = wanted_boards(r.data.get("boards"))
+    with database(write=True) as con:
+        t = find_tournament(con, r)
+        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+            raise ApiError(403, "Die Scheiben ändern darf nur, wer das Turnier angelegt hat, oder ein Admin.")
+        busy = con.execute("SELECT max(board) FROM games WHERE tournament = ? AND status = 'open'", (t["id"],)).fetchone()[0] or 0
+        if busy > boards:
+            raise ApiError(409, f"Auf Scheibe {busy} läuft noch ein Spiel. Bitte erst zu Ende spielen oder abbrechen.")
+        con.execute("UPDATE tournaments SET boards = ? WHERE id = ?", (boards, t["id"]))
+        return tournament_out(con, find_tournament(con, r), r.user)
+
+
 def api_tournament_create(r):
     name, kind, mode, players = text(r.data, "name", "Name", 60), r.data.get("kind"), r.data.get("mode"), r.data.get("players")
     if kind not in ("ko", "league") or mode not in ("x01", "cricket"):
@@ -915,14 +1098,15 @@ def api_tournament_create(r):
     legs = r.data.get("legs")
     if not is_id(legs) or legs > 5:
         raise ApiError(400, "Bitte 1 bis 5 Gewinnlegs wählen.")
+    boards = wanted_boards(r.data.get("boards", 1))
     config = r.data.get("config")
     config = check_config(mode, {**config, "players": players[:2]} if isinstance(config, dict) else None)
     del config["players"]
     with database(write=True) as con:
         ensure_players(con, players)
-        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, players, created_by, created) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles),
+        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, boards, players, created_by, created) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles), boards,
                            json.dumps(players), r.user["id"], int(time.time()))).lastrowid
     return {"id": new}
 
@@ -998,11 +1182,12 @@ def api_invite_create(r):
     role, player = wanted_role(r), r.data.get("player")
     with database(write=True) as con:
         if player is not None:
-            name = free_player(con, r, player)["name"]
+            row = free_player(con, r, player)
+            name, last, club, nick = row["name"], row["last"], row["club"], row["nick"]
         else:
-            name = player_name(r.data)
-            ensure_player_name_free(con, name)
-        link = create_invite(con, name, role, player_id=player, creator=r.user["id"])
+            name, last, club, nick = person(r.data)
+            ensure_player_name_free(con, name, nick=nick)
+        link = create_invite(con, name, role, player_id=player, creator=r.user["id"], last=last, club=club, nick=nick)
     audit(r, "einladung_erstellt", name=name, rolle=role)
     return link
 
@@ -1012,7 +1197,7 @@ def api_invite_renew(r):
     with database(write=True) as con:
         row = open_invite(con, r)
         con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
-        link = create_invite(con, row["name"], role_of(row), player_id=row["player_id"], creator=r.user["id"])
+        link = create_invite(con, row["name"], role_of(row), player_id=row["player_id"], creator=r.user["id"], last=row["last"], club=row["club"], nick=row["nick"])
     audit(r, "einladung_erneuert", name=row["name"])
     return link
 
@@ -1090,6 +1275,11 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/players", api_player_create, "user"),
     ("PUT", r"/api/players/([0-9]{1,15})", api_player_update, "user"),
     ("DELETE", r"/api/players/([0-9]{1,15})", api_player_delete, "user"),
+    *((method, rf"/api/players/([0-9]{{1,15}})/{kind}", functools.partial(func, kind), "user")
+      for kind in ("photo", "logo") for method, func in (("GET", api_picture), ("PUT", api_picture_save), ("DELETE", api_picture_delete))),
+    ("GET", r"/api/club-logo", api_club_logo, "all"),
+    ("PUT", r"/api/admin/club-logo", api_club_logo_save, "admin"),
+    ("DELETE", r"/api/admin/club-logo", api_club_logo_delete, "admin"),
     ("GET", r"/api/games", api_games, "user"),
     ("POST", r"/api/games", api_game_create, "user"),
     ("GET", r"/api/games/([0-9]{1,15})", api_game_get, "user"),
@@ -1100,6 +1290,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/tournaments", api_tournament_create, "user"),
     ("GET", r"/api/tournaments/([0-9]{1,15})", api_tournament_get, "user"),
     ("PUT", r"/api/tournaments/([0-9]{1,15})/walkover", api_walkover, "user"),
+    ("PUT", r"/api/tournaments/([0-9]{1,15})/boards", api_tournament_boards, "user"),
     ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "user"),
     ("GET", r"/api/admin", api_admin, "inviter"),
     ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
@@ -1222,6 +1413,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 print(f"Fehler bei {self.command} {url.path}: {error!r}", file=sys.stderr, flush=True)
                 status, result = 500, {"error": "Auf dem Server ist ein Fehler aufgetreten. Bitte später noch einmal probieren."}
+            if isinstance(result, Picture):
+                self.reply(status, result.data, "image/png", "private, max-age=31536000, immutable")
+                return
             self.reply(status, json.dumps(result, ensure_ascii=False).encode(), "application/json", "no-store")
         elif self.command == "GET" and url.path in FILES:
             name, mime = FILES[url.path]

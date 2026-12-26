@@ -9,6 +9,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 PORT = "3118"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,14 +39,29 @@ def expect(label, got, want):
 
 
 def accept(token, username, name):
-    return call("POST", "invite/accept", {"token": token, "username": username, "name": name, "password": "test-passwort-1"})
+    return call("POST", "invite/accept", {"token": token, "username": username, "name": name, "password": "Kuchen Regen Tor 7"})
 
 
 def token(link):
     return link.strip().split("einladung=")[1]
 
 
+def png(width=1, height=1, extra=b""):
+    chunk = lambda name, body: len(body).to_bytes(4, "big") + name + body + zlib.crc32(name + body).to_bytes(4, "big")
+    head = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 0, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"\0\0")) + chunk(b"IEND", b"") + extra
+
+
 def run(env):
+    os.environ["DATA_DIR"] = env["DATA_DIR"]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(SERVER)))
+    from server import easy_to_guess
+    who = ("Anna", "Beispiel", "Hammer", "DC Musterstadt", "anna.b")
+    for bad in ("123456789012", "abcdefghijkl", "qwertzuiopü1", "aaaaaaaaaaaa", "121212121212", "abc1abc1abc1", "Passwort1234", "P@ssw0rt2024!",
+                "Dartsboard180", "Sommer2026!!", "passwortpasswort", "AnnaBeispiel1", "Musterstadt99!", "4nn4Beispiel!", "Hammer-Hammer1"):
+        expect(f"Leicht zu erraten: {bad}", easy_to_guess(bad, who), True)
+    for good in ("Kuchen Regen Tor 7", "Tasse Wolke Fahrrad Nebel", "Sommer Wolke Tasse", "xK9#vQ2m!pLw", "Anna mag blaue Fahrräder", "83920174651938", "4f0e2c1a-9b7d-4c3e"):
+        expect(f"Gutes Passwort: {good}", easy_to_guess(good, who), False)
     link = subprocess.check_output([sys.executable, SERVER, "admin-link"], env=env, text=True)
     status, _, admin = accept(token(link), "chef", "Chef")
     expect("Admin richtet Zugang ein", status, 200)
@@ -54,7 +70,7 @@ def run(env):
     expect("Zugang hat eigenen Spieler", me["user"]["player"], me["players"][0]["id"])
     for path in ("games", "stats", "admin"):
         expect(f"Ohne Anmeldung kein Zugriff auf {path}", call("GET", path)[0], 401)
-    expect("Ohne Anmeldung keine Spielernamen", call("GET", "state")[1].keys(), {"user", "colors"})
+    expect("Ohne Anmeldung keine Spielernamen", call("GET", "state")[1].keys(), {"user", "colors", "club"})
     expect("Ohne eigenen Header abgelehnt", call("POST", "players", {"name": "X"}, admin, header=False)[0], 403)
 
     anna_id = call("POST", "players", {"name": "Anna"}, admin)[1]["id"]
@@ -105,7 +121,7 @@ def run(env):
     expect("Unbekannter Spieler", call("POST", "games", {"mode": "x01", "config": {**x01, "players": [999]}}, anna)[0], 409)
 
     ask = lambda key, username, name="Cem": call("POST", "request", {
-        "token": key, "username": username, "name": name, "password": "test-passwort-1"})
+        "token": key, "username": username, "name": name, "password": "Kuchen Regen Tor 7"})
     expect("Anfragen anfangs abgeschaltet", ask("x", "cem")[0], 404)
     expect("QR-Code nur durch Admin", call("POST", "admin/request-key", {}, anna)[0], 403)
     call("POST", "admin/request-key", {}, admin)
@@ -116,7 +132,7 @@ def run(env):
     expect("Anfragen", [ask(qr(), "cem")[0], ask(qr(), "cem")[0], ask(qr(), "chef")[0]], [200, 409, 409])
     ask(qr(), "bert", "Bert")
     ask(qr(), "dora", "Dora")
-    login = lambda username: call("POST", "login", {"username": username, "password": "test-passwort-1"})
+    login = lambda username: call("POST", "login", {"username": username, "password": "Kuchen Regen Tor 7"})
     expect("Vor der Freigabe keine Anmeldung", login("cem")[0], 403)
     expect("Anzahl für Admin, nicht für Mitglied", [call("GET", "state", cookie=c)[1]["requests"] for c in (admin, anna)], [3, 0])
     ids = {q["name"]: q["id"] for q in call("GET", "admin", cookie=admin)[1]["requests"]}
@@ -196,6 +212,51 @@ def run(env):
     expect("Kampflos nur durch Ersteller oder Admin",
            call("PUT", f"tournaments/{cup_id}/walkover", {"match": "k0-1", "winner": neu}, other)[0], 403)
     expect("Kampflos zurück", call("PUT", f"tournaments/{cup_id}/walkover", {"match": "k0-1", "winner": None}, anna)[1]["walkovers"], {})
+    for boards in (0, 9, True, "2"):
+        expect(f"Scheiben geprüft: {boards!r}", call("POST", "tournaments", {**cup, "boards": boards}, anna)[0], 400)
+    crowd = [anna_id, neu, gast, call("POST", "players", {"name": "Scheibe"}, anna)[1]["id"]]
+    many = call("POST", "tournaments", {**cup, "kind": "league", "boards": 2, "players": crowd}, anna)[1]["id"]
+    def on_board(a, b, board):
+        return call("POST", "games", {**leg, "tournament": many, "match": f"l{min(a, b)}-{max(a, b)}", "board": board, "config": {**cup["config"], "players": [a, b]}}, anna)
+    expect("Scheibe muss es geben", [on_board(crowd[0], crowd[1], b)[0] for b in (None, 0, 3, True)], [400] * 4)
+    one = on_board(crowd[0], crowd[1], 1)[1]["id"]
+    expect("Scheibe steht im Spiel", call("GET", f"games/{one}", cookie=anna)[1]["board"], 1)
+    expect("Zweites Gerät landet im selben Spiel, auch von einer anderen Scheibe", on_board(crowd[0], crowd[1], 2)[1]["id"], one)
+    expect("Scheibe belegt", on_board(crowd[2], crowd[3], 1)[0], 409)
+    expect("Spieler wirft schon woanders", on_board(crowd[0], crowd[2], 2)[0], 409)
+    two = on_board(crowd[2], crowd[3], 2)
+    expect("Zwei Spiele gleichzeitig", two[0], 200)
+    boards = lambda n, cookie: call("PUT", f"tournaments/{many}/boards", {"boards": n}, cookie)
+    expect("Scheiben ändern nur Ersteller oder Admin", boards(3, other)[0], 403)
+    expect("Belegte Scheibe bleibt", boards(1, anna)[0], 409)
+    call("DELETE", f"games/{two[1]['id']}", cookie=anna)
+    expect("Scheiben ändern", (boards(1, anna)[1]["boards"], boards(4, admin)[1]["boards"]), (1, 4))
+    call("DELETE", f"games/{one}", cookie=anna)
+    call("DELETE", f"tournaments/{many}", cookie=anna)
+    get = lambda pid: next(p for p in call("GET", "state", cookie=admin)[1]["players"] if p["id"] == pid)
+    lena = call("POST", "players", {"name": " Lena ", "last": "van  Dyk", "club": "DC Muster"}, admin)[1]["id"]
+    parts = lambda pid: tuple(get(pid)[k] for k in ("name", "first", "last", "club"))
+    expect("Vorname, Nachname und Verein", parts(lena), ("Lena van Dyk", "Lena", "van Dyk", "DC Muster"))
+    expect("Gleicher Vorname geht, gleicher ganzer Name nicht",
+           [call("POST", "players", {"name": "Lena", "last": x}, admin)[0] for x in ("Anders", "VAN DYK")], [200, 409])
+    call("PUT", f"players/{lena}", {"name": "Lena"}, admin)
+    expect("Nachname und Verein sind freiwillig", parts(lena), ("Lena", "Lena", "", ""))
+    expect("Zu langer Verein", call("PUT", f"players/{lena}", {"name": "Lena", "club": "x" * 41}, admin)[0], 400)
+    call("PUT", f"players/{lena}", {"name": "Lena", "nick": "Hammer"}, admin)
+    expect("Spitzname", (get(lena)["nick"], get(lena)["name"]), ("Hammer", "Lena"))
+    expect("Spitzname nur einmal, auch nicht als Name", [call("POST", "players", {"name": n, "nick": k}, admin)[0]
+           for n, k in (("Uwe", "hammer"), ("Hammer", ""), ("Uwe", "Lena"))], [409] * 3)
+    expect("Eigenen Spitznamen behalten", call("PUT", f"players/{lena}", {"name": "Lena", "nick": "Hammer", "club": "DC"}, admin)[0], 200)
+    expect("Zu langer Spitzname", call("PUT", f"players/{lena}", {"name": "Lena", "nick": "x" * 21}, admin)[0], 400)
+    linked = call("POST", "admin/invites", {"player": lena}, admin)[1]["path"]
+    expect("Einladung kennt den Spitznamen", call("POST", "invite/check", {"token": token(linked)})[1]["nick"], "Hammer")
+    pia = call("POST", "admin/invites", {"name": "Pia", "last": "Probe"}, admin)[1]["path"]
+    expect("Einladung füllt beide Namen vor", [call("POST", "invite/check", {"token": token(pia)})[1][k] for k in ("name", "last")], ["Pia", "Probe"])
+    cookie = call("POST", "invite/accept", {"token": token(pia), "username": "pia", "name": "Pia", "last": "Probe", "club": "DC Pia", "password": "Kuchen Regen Tor 7"})[2]
+    pia_id = call("GET", "state", cookie=cookie)[1]["user"]["player"]
+    expect("Angaben aus der Einladung", parts(pia_id), ("Pia Probe", "Pia", "Probe", "DC Pia"))
+    call("POST", "account", {"name": "Pia", "last": "Neu", "club": "", "username": "pia", "current": "Kuchen Regen Tor 7"}, cookie)
+    expect("Eigene Angaben ändern", (parts(pia_id), call("GET", "state", cookie=cookie)[1]["user"]["name"]), (("Pia Neu", "Pia", "Neu", ""), "Pia Neu"))
     four = [anna_id, neu, gast, call("POST", "players", {"name": "Vierte"}, anna)[1]["id"]]
     for label, players in (("drei Spieler", four[:3]), ("ein Team", four[:2])):
         expect(f"Doppel geprüft: {label}", call("POST", "tournaments", {**cup, "doubles": True, "players": players}, anna)[0], 400)
@@ -218,10 +279,10 @@ def run(env):
     expect("Farbe für alle", call("GET", "state")[1]["colors"], {**colors, "farbe": "#0d4a8f"})
     expect("Farbe in Symbol und App", (b"#0d4a8f" in read("/icon.svg"), json.loads(read("/manifest.webmanifest"))["theme_color"]), (True, "#0d4a8f"))
     expect("Symbol fehlt noch, nur Admin erfährt es", [call("GET", "state", cookie=c)[1]["icon"] for c in (admin, anna)], [version, None])
-    png = base64.b64encode(b"\x89PNG\r\n\x1a\nTest").decode()
+    icon = base64.b64encode(png(extra=b"Test")).decode()
     expect("Kein PNG", call("PUT", "admin/app-icon", {"version": version, "data": "PHN2Zz4="}, admin)[0], 400)
-    expect("Symbol zu alten Farben", call("PUT", "admin/app-icon", {"version": "alt", "data": png}, admin)[0], 409)
-    expect("Symbol speichern", call("PUT", "admin/app-icon", {"version": version, "data": png}, admin)[0], 200)
+    expect("Symbol zu alten Farben", call("PUT", "admin/app-icon", {"version": "alt", "data": icon}, admin)[0], 409)
+    expect("Symbol speichern", call("PUT", "admin/app-icon", {"version": version, "data": icon}, admin)[0], 200)
     expect("Neues Symbol", (read("/app-icon.png")[-4:], call("GET", "state", cookie=admin)[1]["icon"]), (b"Test", None))
     call("PUT", "admin/colors", colors, admin)
     expect("Zurück zur Vorgabe", read("/app-icon.png") == standard, True)
@@ -255,10 +316,59 @@ def run(env):
             call("DELETE", f"admin/invites/{seen['id']}", cookie=second_inviter)[0]), (False, 403, 403))
     expect("Eigene Einladung zurückziehen", call("DELETE", f"admin/invites/{seen['id']}", cookie=first_inviter)[0], 200)
 
+    # Bilder: je Spieler ein Profilbild und ein Vereinslogo, dazu das Logo der Seite
+    def fetch(path, cookie=""):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{PORT}/api/{path}", headers={"Cookie": cookie})) as res:
+                return res.status, res.headers["Content-Type"], res.read()
+        except urllib.error.HTTPError as err:
+            return err.code, None, None
+
+    b64 = lambda data: {"data": base64.b64encode(data).decode()}
+    mia, mia_id = person("Mia", "user")
+    own = call("GET", "state", cookie=mia)[1]["user"]["player"]
+    entry = lambda: next(p for p in call("GET", "state", cookie=admin)[1]["players"] if p["id"] == own)
+    expect("Anfangs keine Bilder", (entry()["photo"], entry()["logo"]), (None, None))
+    expect("Eigene Bilder speichern", [call("PUT", f"players/{own}/{kind}", b64(png()), mia)[0] for kind in ("photo", "logo")], [200, 200])
+    first = entry()["photo"]
+    expect("Neues Bild ersetzt das alte", (call("PUT", f"players/{own}/photo", b64(png(2, 1)), mia)[0], entry()["photo"] != first), (200, True))
+    expect("Bild abrufen", fetch(f"players/{own}/photo", mia), (200, "image/png", png(2, 1)))
+    expect("Bild ohne Anmeldung gesperrt", fetch(f"players/{own}/photo")[0], 401)
+    other = person("Kai", "user")[0]
+    expect("Fremde Bilder nicht ändern", (call("PUT", f"players/{own}/photo", b64(png()), other)[0],
+                                          call("DELETE", f"players/{own}/logo", cookie=other)[0]), (403, 403))
+    expect("Admin darf Bilder entfernen", (call("DELETE", f"players/{own}/logo", cookie=admin)[0], entry()["logo"]), (200, None))
+    for label, bad in (("kein PNG", b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>" + b" " * 40), ("zu groß", png(extra=b"x" * 190_000)),
+                       ("zu viele Pixel", png(20000, 20000)), ("leer", b"")):
+        expect(f"Bild abgelehnt: {label}", call("PUT", f"players/{own}/photo", b64(bad), mia)[0], 400)
+    expect("Bild abgelehnt: kein Base64", call("PUT", f"players/{own}/photo", {"data": 5}, mia)[0], 400)
+    expect("Unbekannte Bildart", call("PUT", f"players/{own}/banner", b64(png()), mia)[0], 404)
+    guest = call("POST", "players", {"name": "Gast mit Bild"}, mia)[1]["id"]
+    expect("Bild für selbst angelegten Spieler", call("PUT", f"players/{guest}/photo", b64(png()), mia)[0], 200)
+    call("DELETE", f"players/{guest}", cookie=mia)
+    expect("Mit dem Spieler verschwindet sein Bild", fetch(f"players/{guest}/photo", admin)[0], 404)
+    expect("Vereinslogo nur durch Admin", call("PUT", "admin/club-logo", b64(png()), mia)[0], 403)
+    expect("Kein Vereinslogo", fetch("club-logo")[0], 404)
+    expect("Vereinslogo speichern", call("PUT", "admin/club-logo", b64(png()), admin)[0], 200)
+    expect("Vereinslogo auch auf der Anmeldeseite", (fetch("club-logo")[0], bool(call("GET", "state")[1]["club"])), (200, True))
+    expect("Vereinslogo entfernen", (call("DELETE", "admin/club-logo", cookie=admin)[0], call("GET", "state")[1]["club"]), (200, None))
+
+    # Passwortregeln in allen Wegen: Einladung, Anfrage, Konto, neues Passwort per Link
+    fresh = invite(admin, "Nora", "user")
+    join = lambda pw, **more: call("POST", "invite/accept", {"token": token(fresh), "username": "nora", "name": "Nora", "password": pw, **more})[0]
+    expect("Zu kurz, zu einfach, Vereinsname", [join("Kuchen Tor7"), join("Passwort1234"), join("Musterstadt12", club="DC Musterstadt")], [400] * 3)
+    expect("Einladung gilt nach abgelehntem Passwort weiter", join("Kuchen Regen Tor 7"), 200)
+    nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
+    change = lambda pw: call("POST", "account", {"name": "Nora", "username": "nora", "current": "Kuchen Regen Tor 7", "password": pw}, nora)[0]
+    expect("Passwort ändern", [change("Sommer2026!!"), change("Lampe Teich Brot 4")], [400, 200])
+    nora_id = call("GET", "state", cookie=nora)[1]["user"]["id"]
+    reset = token(call("POST", f"admin/users/{nora_id}/reset", {}, admin)[1]["path"])
+    expect("Link für neues Passwort", [call("POST", "invite/accept", {"token": reset, "password": pw})[0] for pw in ("Nora-Nora-123", "Kuchen Regen Tor 7")], [400, 200])
+
     codes = [call("POST", "login", {"username": "chef", "password": "falsch-falsch"})[0] for _ in range(11)]
     expect("Passwort raten wird gesperrt", codes, [401] * 10 + [429])
     expect("Von einer anderen Adresse bleibt die Anmeldung möglich",
-           call("POST", "login", {"username": "chef", "password": "test-passwort-1"}, ip="198.51.100.7")[0], 200)
+           call("POST", "login", {"username": "chef", "password": "Kuchen Regen Tor 7"}, ip="198.51.100.7")[0], 200)
     spread = [call("POST", "login", {"username": "chef", "password": "falsch-falsch"}, ip=f"203.0.113.{i}")[0] for i in range(101)]
     expect("Verteiltes Raten wird auch gesperrt", spread[-1], 429)
     call("POST", "login", {"username": "x\nAUDIT gefaelscht", "password": "falsch-falsch"}, ip="198.51.100.8")
