@@ -1274,8 +1274,14 @@ function showLink(link, title, text = `Der Link gilt ${link.days} Tage und nur e
     navigator.share && button('Teilen', () => navigator.share({ title: 'Dartsboard', text: title, url }).catch(() => {})), button('Link kopieren', copy, 'primary')));
 }
 /** Aushang: im Druck erscheint nur diese Seite. */
-async function printPoster(url, text = 'Mitspielen? Code scannen und Zugang anfragen.') {
-  const poster = h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, text), qrSvg(url), clubLogo());
+const printPoster = (url, text = 'Mitspielen? Code scannen und Zugang anfragen.') => printSheet(h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, text), qrSvg(url), clubLogo()));
+/** Aushang fürs eigene WLAN: erst verbinden, dann die Seite öffnen. Name und Passwort enthalten keine Sonderzeichen. */
+const printWlan = w => printSheet(h('div', { class: 'poster two' }, h('h1', {}, 'Dartsboard'),
+  h('div', { class: 'steps' },
+    h('div', {}, h('h2', {}, '1. Mit dem WLAN verbinden'), qrSvg(`WIFI:T:WPA;S:${w.name};P:${w.password};;`), h('p', {}, 'Name: ', h('strong', {}, w.name)), h('p', {}, 'Passwort: ', h('strong', {}, w.password))),
+    h('div', {}, h('h2', {}, '2. Seite öffnen'), qrSvg(w.address), h('p', {}, h('strong', {}, w.address.replace('http://', ''))))),
+  h('p', {}, 'Dieses WLAN hat kein Internet. Fragt das Handy nach, bitte verbunden bleiben.'), clubLogo()));
+async function printSheet(poster) {
   document.body.append(poster);
   await poster.querySelector('.club')?.decode().catch(() => {}); // sonst fehlt das Logo im Druck, wenn es noch lädt
   window.addEventListener('afterprint', () => poster.remove(), { once: true });
@@ -1369,13 +1375,16 @@ function deviceSection() {
   const load = async () => {
     let d;
     try { d = await api('GET', 'admin/device'); } catch (e) { body.replaceChildren(h('p', { class: 'error' }, e.message)); return; }
-    const warnings = [d.disk_free < d.disk_total * 0.1 && 'Der Speicher ist fast voll.', d.temperature >= 80 && 'Der Prozessor ist sehr heiß. Bitte für Kühlung sorgen.'].filter(Boolean);
+    const warnings = [d.disk_free < d.disk_total * 0.1 && 'Der Speicher ist fast voll.', d.temperature >= 80 && 'Der Prozessor ist sehr heiß. Bitte für Kühlung sorgen.',
+      Math.abs(d.now - Date.now() / 1000) > 300 && `Die Uhr des Geräts geht falsch, dort ist es ${dateOf(d.now)}. Neue Spiele bekommen ein falsches Datum. Mit Internet stellt sie sich von selbst.`].filter(Boolean);
     body.replaceChildren(...warnings.map(w => h('p', { class: 'error' }, w)), facts([
       ['Gerät', d.model || d.host], d.address && ['Adresse im Netz', `${d.address}:${d.port}`], d.temperature !== null && ['Temperatur', `${d.temperature} °C`],
       ['Freier Speicher', `${bytes(d.disk_free)} von ${bytes(d.disk_total)}`], d.memory_total && ['Freier Arbeitsspeicher', `${bytes(d.memory_free)} von ${bytes(d.memory_total)}`],
       d.started && ['Gestartet', dateOf(d.started)], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
       ['Letzte Sicherung', d.last_backup ? dateOf(d.last_backup) : 'Noch keine'],
     ].filter(Boolean)), h('div', { class: 'actions left' }, button('Sicherung herunterladen', ask, 'primary'), d.restore ? button('Sicherung zurückspielen', restoreBackup) : '', button('Aktualisieren', attempt(load))),
+      d.wlan ? h('div', { class: 'stack' }, h('p', {}, 'Ohne bekanntes WLAN öffnet das Gerät sein eigenes: ', h('strong', {}, d.wlan.name), ', Passwort ', h('strong', {}, d.wlan.password)),
+        h('div', { class: 'actions left' }, button('WLAN-Aushang drucken', () => printWlan(d.wlan)))) : '',
       d.power ? h('div', { class: 'actions left' }, button('Neu starten', () => power('reboot', d)), button('Herunterfahren', () => power('poweroff', d))) : '',
       d.restore ? '' : h('p', { class: 'quiet' }, 'Zurückspielen geht auf diesem Gerät nur in der Konsole: dartsboard-admin restore DATEI'));
   };

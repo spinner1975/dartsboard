@@ -1,0 +1,11 @@
+[Unit]
+Description=Dartsboard - eigenes WLAN, wenn kein bekanntes da ist
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/dartsboard-wlan
+Restart=always
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target

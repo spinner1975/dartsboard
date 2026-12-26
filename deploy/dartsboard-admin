@@ -4,11 +4,54 @@
 #   dartsboard-admin reset-link BENUTZERNAME  Link für ein neues Passwort
 #   dartsboard-admin restore DATEI           Sicherung zurückspielen
 #   dartsboard-admin power ja|nein           Neustart und Herunterfahren über die Webseite erlauben
+#   dartsboard-admin wlan ja [NAME [PASSWORT]]  Eigenes WLAN, wenn kein bekanntes da ist (Raspberry Pi)
+#   dartsboard-admin wlan nein               Eigenes WLAN wieder abschalten
 set -eu
 set -a
 . /etc/dartsboard.env
 set +a
 export DATA_DIR="${DATA_DIR:-/var/lib/dartsboard}"
+if [ "${1:-}" = wlan ]; then
+  fail() { echo "$1" >&2; exit 1; }
+  [ "$(id -u)" = 0 ] || fail "Bitte als root ausführen (z. B. mit sudo)."
+  case "${2:-}" in ja | nein) ;; *) fail "Aufruf: dartsboard-admin wlan ja [NAME [PASSWORT]]  oder  wlan nein" ;; esac
+  command -v nmcli >/dev/null || fail "Dafür wird der NetworkManager gebraucht. Raspberry Pi OS ab Version 12 bringt ihn mit."
+  if [ "$2" = ja ]; then
+    LC_ALL=C nmcli -t -f TYPE device | grep -qx wifi || fail "Dieses Gerät hat keinen WLAN-Adapter."
+    { command -v nft && command -v dnsmasq; } >/dev/null || fail "Es fehlen Pakete. Bitte zuerst: apt install nftables dnsmasq-base"
+    [ "$BIND" != 127.0.0.1 ] || fail 'Bitte zuerst BIND="0.0.0.0" in /etc/dartsboard.env eintragen, sonst ist die Seite im WLAN nicht erreichbar.'
+    [ "$(LC_ALL=C nmcli radio wifi)" = enabled ] || fail "Das WLAN ist abgeschaltet. Bitte zuerst das Land einstellen: raspi-config nonint do_wifi_country DE"
+    NAME=${3:-${WLAN_NAME:-Dartsboard}}
+    PASS=${4:-${WLAN_PASSWORD:-$(LC_ALL=C tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' </dev/urandom | head -c 12)}}
+    # Nur Zeichen, die in der Einstellungsdatei und im QR-Code keine Sonderrolle haben
+    case "$NAME" in *[!A-Za-z0-9\ _.-]* | ' '* | *' ') fail "Name des WLANs: nur Buchstaben ohne Umlaute, Ziffern, Leerzeichen, Punkt, _ und -." ;; esac
+    case "$PASS" in *[!A-Za-z0-9_.-]*) fail "WLAN-Passwort: nur Buchstaben ohne Umlaute, Ziffern, Punkt, _ und -." ;; esac
+    [ "${#NAME}" -le 32 ] || fail "Der Name des WLANs darf höchstens 32 Zeichen lang sein."
+    { [ "${#PASS}" -ge 8 ] && [ "${#PASS}" -le 63 ]; } || fail "Das WLAN-Passwort braucht 8 bis 63 Zeichen."
+  fi
+  systemctl disable --now dartsboard-wlan.service 2>/dev/null || true
+  nmcli connection delete dartsboard-wlan >/dev/null 2>&1 || true
+  nft delete table inet dartsboard_wlan 2>/dev/null || true
+  sed -i '/^WLAN_NAME=/d; /^WLAN_PASSWORD=/d' /etc/dartsboard.env
+  if [ "$2" = ja ]; then
+    nmcli connection add type wifi ifname '*' con-name dartsboard-wlan autoconnect no ssid "$NAME" \
+      802-11-wireless.mode ap 802-11-wireless.band bg \
+      802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.proto rsn 802-11-wireless-security.pairwise ccmp \
+      802-11-wireless-security.group ccmp 802-11-wireless-security.psk "$PASS" \
+      ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled >/dev/null
+    printf 'WLAN_NAME="%s"\nWLAN_PASSWORD="%s"\n' "$NAME" "$PASS" >> /etc/dartsboard.env
+    systemctl enable --now dartsboard-wlan.service
+  fi
+  systemctl restart dartsboard
+  if [ "$2" = ja ]; then
+    echo "Findet das Gerät kein bekanntes WLAN, öffnet es nach etwa einer Minute sein eigenes:"
+    echo "  Name: $NAME   Passwort: $PASS   Seite: http://10.42.0.1:$PORT"
+    echo "Den Aushang mit QR-Codes druckst du auf der Seite unter Verwaltung, Gerät."
+  else
+    echo "Eigenes WLAN: abgeschaltet"
+  fi
+  exit 0
+fi
 if [ "${1:-}" = power ]; then
   [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen (z. B. mit sudo)." >&2; exit 1; }
   case "${2:-}" in

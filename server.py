@@ -43,6 +43,8 @@ TRUSTED_PROXIES = set(os.environ.get("TRUSTED_PROXIES", "").split())
 RESTORE_WEB = os.environ.get("RESTORE_WEB", "").lower() == "ja"
 # Dürfen Admins das Gerät neu starten und herunterfahren? Ausführen kann das nur der getrennte Helfer deploy/dartsboard-power.
 POWER_WEB = os.environ.get("POWER_WEB", "").lower() == "ja"
+# Eigenes WLAN eines Raspberry Pi, eingerichtet mit: dartsboard-admin wlan ja
+WLAN = {"name": os.environ.get("WLAN_NAME", ""), "password": os.environ.get("WLAN_PASSWORD", ""), "address": f"http://10.42.0.1:{PORT}"}
 RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arbeitsspeicher und ist nach dem Start leer
 
 SESSION_DAYS = 90
@@ -1521,7 +1523,7 @@ def lan_address():
             probe.connect(("192.0.2.1", 9))  # sendet nichts, zeigt nur die eigene Adresse im Netz
             return probe.getsockname()[0]
     except OSError:
-        return None
+        return "10.42.0.1" if WLAN["name"] else None  # nur das eigene WLAN
 
 
 def api_device(r):
@@ -1533,7 +1535,7 @@ def api_device(r):
             "temperature": cpu_temperature(), "disk_free": disk.free, "disk_total": disk.total, "memory_free": free, "memory_total": total,
             "started": int(time.time() - float(uptime[0])) if uptime else None, "database": os.path.getsize(DB),
             "updated": int(os.path.getmtime(os.path.abspath(__file__))), "last_backup": saved, "restore": RESTORE_WEB,
-            "power": POWER_WEB, "playing": playing}
+            "power": POWER_WEB, "playing": playing, "wlan": WLAN if WLAN["name"] else None, "now": int(time.time())}
 
 
 def game_running(con):

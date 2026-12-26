@@ -1,0 +1,50 @@
+#!/bin/sh
+# Macht ein eigenes WLAN fürs Dartsboard auf, wenn der WLAN-Adapter etwa eine Minute lang kein bekanntes Netz findet.
+# Läuft als root, eingerichtet mit: dartsboard-admin wlan ja. Ist das eigene WLAN einmal offen, bleibt es bis zum nächsten Neustart.
+set -eu
+export LC_ALL=C
+. /etc/dartsboard.env
+[ -n "${WLAN_NAME:-}" ] || exit 0
+
+unlock() { nft delete table inet dartsboard_wlan 2>/dev/null || true; }
+# Gäste sollen nur das Dartsboard erreichen, nicht das Heimnetz am Netzwerkkabel
+lock() {
+  unlock
+  nft -f - <<X
+table inet dartsboard_wlan {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname "$1" drop
+    oifname "$1" drop
+  }
+}
+X
+}
+
+check() {
+  LINE=$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device | awk -F: '$2 == "wifi" { print; exit }')
+  DEVICE=$(echo "$LINE" | cut -d: -f1)
+  STATE=$(echo "$LINE" | cut -d: -f3)
+  if [ "$(echo "$LINE" | cut -d: -f4)" = dartsboard-wlan ]; then
+    MISSED=0
+    nft list table inet dartsboard_wlan >/dev/null 2>&1 || lock "$DEVICE"
+    return 0
+  fi
+  unlock
+  if [ "$STATE" != disconnected ]; then
+    MISSED=0
+    return 0
+  fi
+  MISSED=$((MISSED + 1))
+  [ "$MISSED" -ge 3 ] || return 0
+  MISSED=0
+  lock "$DEVICE"  # ohne Sperre kein WLAN: Schlägt das fehl, endet das Skript hier
+  echo "Kein bekanntes WLAN gefunden, öffne $WLAN_NAME"
+  nmcli connection up dartsboard-wlan ifname "$DEVICE" || { unlock; exit 1; }
+}
+
+MISSED=0
+while :; do
+  check
+  sleep 20
+done

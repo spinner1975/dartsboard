@@ -133,6 +133,19 @@ Auf einem eigenen Gerät wie einem Raspberry Pi können Admins es auf der Seite 
 
 Der Dienst selbst bekommt dafür keine Systemrechte. Ein getrennter Helfer nimmt nur diese beiden Wünsche an.
 
+### Eigenes WLAN auf dem Raspberry Pi
+
+**Noch nicht auf einem echten Raspberry Pi erprobt**, bisher nur mit nachgestelltem WLAN-Adapter. Beim ersten Mal am besten mit Tastatur und Bildschirm am Gerät einrichten.
+
+Ohne WLAN vor Ort kann ein Raspberry Pi (Raspberry Pi OS ab Version 12) ein eigenes aufmachen:
+
+    sudo dartsboard-admin wlan ja [NAME [PASSWORT]]
+
+Es öffnet sich nur, wenn der Pi etwa eine Minute lang kein bekanntes WLAN findet, und bleibt dann bis zum nächsten Neustart.
+Die Seite steht dort unter `http://10.42.0.1:3008`, einen Aushang mit QR-Codes druckt die Verwaltung unter Gerät.
+Das WLAN hat kein Internet, und Gäste erreichen darüber kein Netz am Netzwerkkabel. Abschalten mit `wlan nein`.
+Ohne Internet und ohne Batterie für die Uhr geht die Uhrzeit nach dem Ausschalten falsch.
+
 ## Tests
 
     python3 test_api.py          # Server

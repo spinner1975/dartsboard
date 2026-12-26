@@ -23,6 +23,7 @@ install -d -m 755 "$APP" "$APP/static"
 install -m 644 "$SRC/server.py" "$APP/server.py"
 install -m 644 "$SRC"/static/* "$APP/static/"
 
+WLAN=0
 if [ ! -f "$ENV_FILE" ]; then
   install -m 644 "$SRC/deploy/dartsboard.env" "$ENV_FILE"
   NEU=1
@@ -49,6 +50,15 @@ if [ ! -f "$ENV_FILE" ]; then
     case "$ANTWORT" in
       [jJyY]*) sed -i 's/^POWER_WEB=.*/POWER_WEB="ja"/' "$ENV_FILE" ;;
     esac
+    if command -v nmcli >/dev/null && LC_ALL=C nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi; then
+      echo "Soll dieses Gerät ein eigenes WLAN fürs Dartsboard aufmachen, wenn es kein bekanntes findet?"
+      echo "Praktisch ohne WLAN vor Ort. Das eigene WLAN hat kein Internet."
+      printf "[j/N] "
+      read -r ANTWORT || ANTWORT=n
+      case "$ANTWORT" in
+        [jJyY]*) WLAN=1 ;;
+      esac
+    fi
   fi
 else
   NEU=0
@@ -57,6 +67,8 @@ install -m 644 "$SRC/deploy/dartsboard.service" "$UNIT"
 install -m 755 "$SRC/deploy/dartsboard-admin" /usr/local/sbin/dartsboard-admin
 install -m 755 "$SRC/deploy/dartsboard-power" /usr/local/sbin/dartsboard-power
 install -m 644 "$SRC/deploy/dartsboard-power.path" "$SRC/deploy/dartsboard-power.service" /etc/systemd/system/
+install -m 755 "$SRC/deploy/dartsboard-wlan" /usr/local/sbin/dartsboard-wlan
+install -m 644 "$SRC/deploy/dartsboard-wlan.service" /etc/systemd/system/
 
 systemctl daemon-reload
 if grep -q '^POWER_WEB="*ja"*$' "$ENV_FILE"; then
@@ -64,6 +76,7 @@ if grep -q '^POWER_WEB="*ja"*$' "$ENV_FILE"; then
 else
   systemctl disable --now dartsboard-power.path >/dev/null 2>&1 || true
 fi
+[ "$NEU" = 1 ] || systemctl try-restart dartsboard-wlan.service >/dev/null 2>&1 || true
 systemctl enable dartsboard >/dev/null 2>&1
 systemctl restart dartsboard
 
@@ -78,6 +91,11 @@ until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.
   sleep 1
 done
 echo "Dartsboard läuft auf ${BIND}:${PORT}."
+
+if [ "$WLAN" = 1 ]; then
+  echo
+  dartsboard-admin wlan ja || echo "Das eigene WLAN ist noch nicht eingerichtet. Später nachholen mit: dartsboard-admin wlan ja" >&2
+fi
 
 if [ "$NEU" = 1 ]; then
   echo

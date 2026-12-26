@@ -510,6 +510,7 @@ def run(env):
     nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
     expect("Benutzer kommen nicht heran", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, nora)[0] for m, p in (("GET", "device"), ("POST", "backup"))], [403] * 2)
     device = call("GET", "admin/device", cookie=admin)[1]
+    expect("Kein eigenes WLAN, Uhrzeit stimmt", (device["wlan"], abs(device["now"] - time.time()) < 5), (None, True))
     expect("Neustart ist ohne Einstellung aus, für Benutzer immer", [device["power"], *(call("POST", "admin/power", {"action": "reboot", "current": "Kuchen Regen Tor 7"}, who)[0] for who in (admin, nora, None))], [False, 403, 403, 401])
     expect("Zurückspielen ist ohne Einstellung aus", (device["restore"], call("POST", "admin/restore", {}, admin)[0]), (False, 403))
     expect("Gerätestatus", (0 < device["disk_free"] <= device["disk_total"], device["database"] > 0, device["last_backup"]), (True, True, None))
