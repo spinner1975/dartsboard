@@ -108,6 +108,9 @@ Dann herunterladen und installieren. Derselbe Befehl aktualisiert später auch, 
 curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/main | tar xz -C /tmp && sh /tmp/dartsboard-main/deploy/install.sh
 ```
 
+Beim ersten Mal fragt das Skript, ob die Seite im Heimnetz erreichbar sein soll. Später änderst du das mit `BIND` in `/etc/dartsboard.env`.
+Öffnet sich die Seite nicht, blockiert meist eine Firewall den Port 3008.
+
 Programm in `/opt/dartsboard`, Einstellungen in `/etc/dartsboard.env`, Daten in `/var/lib/dartsboard/dartsboard.db`.
 Der erste Aufruf zeigt den Link für den ersten Admin.
 

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -1663,6 +1664,19 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def local_url():
+    """Adresse für Links in der Konsole, wenn keine öffentliche Adresse eingestellt ist."""
+    host = BIND
+    if BIND in ("0.0.0.0", "::", ""):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))  # sendet nichts, zeigt nur die eigene Adresse im Netz
+                host = probe.getsockname()[0]
+        except OSError:
+            host = "<server>"
+    return f"http://{f'[{host}]' if ':' in host else host}:{PORT}"
+
+
 def main():
     init_db()
     command = sys.argv[1] if len(sys.argv) > 1 else "serve"
@@ -1673,14 +1687,14 @@ def main():
     elif command == "admin-link":
         with database(write=True) as con:
             link = create_invite(con, "Admin", "admin")
-        print((link["base"] or f"http://<server>:{PORT}") + link["path"])
+        print((link["base"] or local_url()) + link["path"])
     elif command == "reset-link" and len(sys.argv) == 3:
         with database(write=True) as con:
             user = con.execute("SELECT * FROM users WHERE username = ?", (sys.argv[2].lower(),)).fetchone()
             if not user:
                 sys.exit("Diesen Benutzernamen gibt es nicht.")
             link = create_invite(con, user["name"], user_id=user["id"])
-        print((link["base"] or f"http://<server>:{PORT}") + link["path"])
+        print((link["base"] or local_url()) + link["path"])
     else:
         sys.exit(__doc__)
 

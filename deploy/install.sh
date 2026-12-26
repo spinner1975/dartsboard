@@ -26,6 +26,16 @@ install -m 644 "$SRC"/static/* "$APP/static/"
 if [ ! -f "$ENV_FILE" ]; then
   install -m 644 "$SRC/deploy/dartsboard.env" "$ENV_FILE"
   NEU=1
+  if [ -t 0 ]; then
+    echo "Soll das Dartsboard von anderen Geräten im Heimnetz erreichbar sein?"
+    echo "Nein nur, wenn ein Reverse Proxy auf diesem Rechner läuft."
+    printf "[J/n] "
+    read -r ANTWORT || ANTWORT=n
+    case "$ANTWORT" in
+      [nN]*) ;;
+      *) sed -i 's/^BIND=.*/BIND="0.0.0.0"/' "$ENV_FILE" ;;
+    esac
+  fi
 else
   NEU=0
 fi
@@ -51,7 +61,11 @@ echo "Dartsboard läuft auf ${BIND}:${PORT}."
 if [ "$NEU" = 1 ]; then
   echo
   echo "Einstellungen anpassen: $ENV_FILE (danach: systemctl restart dartsboard)"
+  if [ "$BIND" = 127.0.0.1 ]; then
+    echo "Die Seite ist nur auf diesem Rechner erreichbar. Fürs Heimnetz dort BIND=\"0.0.0.0\" eintragen."
+  elif command -v ufw >/dev/null && LC_ALL=C ufw status 2>/dev/null | grep -q "^Status: active"; then
+    echo "Die Firewall ufw ist aktiv. Port freigeben:  ufw allow ${PORT}/tcp"
+  fi
   echo "Ersten Admin einrichten: Diesen Link im Browser öffnen (7 Tage gültig, nur einmal):"
   dartsboard-admin admin-link
-  [ -n "${PUBLIC_URL:-}" ] || echo "(<server> durch die Adresse ersetzen, unter der die Seite erreichbar ist.)"
 fi
