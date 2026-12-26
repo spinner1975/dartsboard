@@ -3,6 +3,8 @@
 Darts-Punkte zählen und auswerten, für Handy, Tablet am Board und Computer.
 Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 
+![501 am Tablet mit Eingabe über die Dartscheibe](docs/bilder/spiel-scheibe.png)
+
 - Spiele: 301, 501, 701, 1001, Cricket (15 bis 20 und Bull) und Cricket mit ausgelosten Zahlen.
 - Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand). Auf bis zu 8 Scheiben gleichzeitig, der Plan verteilt die Spiele.
 - Training: Shanghai, Around the Clock, Fuchsjagd.
@@ -15,6 +17,23 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
+
+## Bilder
+
+Alle Namen, Vereine und Ergebnisse sind erfunden.
+
+<img src="docs/bilder/start-handy.png" width="24%" alt="Startseite am Handy">
+<img src="docs/bilder/spiel-handy.png" width="24%" alt="501 mit Zahlenfeld">
+<img src="docs/bilder/auswertung-handy.png" width="24%" alt="Auswertung eines Spiels">
+<img src="docs/bilder/statistik-handy.png" width="24%" alt="Statistik aller Spieler">
+
+Cricket mit der Tafel:
+
+![Cricket mit einer Zeile je Spieler](docs/bilder/cricket-tafel.png)
+
+Turnier auf zwei Scheiben:
+
+![Turnierbaum und Scheiben](docs/bilder/turnier.png)
 
 ## Rollen
 
