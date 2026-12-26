@@ -1370,7 +1370,9 @@ function restoreBackup() {
     }));
 }
 /** Zustand des Rechners, auf dem das Dartsboard läuft, und Sicherung der Datenbank. */
-function deviceSection() {
+function deviceSection(update) {
+  const version = h('span', {}, 'wird geprüft …');
+  update.then(u => { version.textContent = { new: 'Update verfügbar', current: 'Aktuell', off: 'Prüfung ausgeschaltet' }[u.state] || 'Nicht prüfbar, kein Kontakt zu GitHub'; });
   const body = h('div', { class: 'stack' }, loading());
   const load = async () => {
     let d;
@@ -1380,9 +1382,9 @@ function deviceSection() {
     body.replaceChildren(...warnings.map(w => h('p', { class: 'error' }, w)), facts([
       ['Gerät', d.model || d.host], d.address && ['Adresse im Netz', `${d.address}:${d.port}`], d.temperature !== null && ['Temperatur', `${d.temperature} °C`],
       ['Freier Speicher', `${bytes(d.disk_free)} von ${bytes(d.disk_total)}`], d.memory_total && ['Freier Arbeitsspeicher', `${bytes(d.memory_free)} von ${bytes(d.memory_total)}`],
-      d.started && ['Gestartet', dateOf(d.started)], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
+      d.started && ['Gestartet', dateOf(d.started)], ['Programm', version], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
       ['Letzte Sicherung', d.last_backup ? dateOf(d.last_backup) : 'Noch keine'],
-    ].filter(Boolean)), h('div', { class: 'actions left' }, button('Sicherung herunterladen', ask, 'primary'), d.restore ? button('Sicherung zurückspielen', restoreBackup) : '', button('Aktualisieren', attempt(load))),
+    ].filter(Boolean)), h('div', { class: 'actions left' }, button('Sicherung herunterladen', ask, 'primary'), d.restore ? button('Sicherung zurückspielen', restoreBackup) : '', button('Werte neu laden', attempt(load))),
       d.wlan ? h('div', { class: 'stack' }, h('p', {}, 'Ohne bekanntes WLAN öffnet das Gerät sein eigenes: ', h('strong', {}, d.wlan.name), ', Passwort ', h('strong', {}, d.wlan.password)),
         h('div', { class: 'actions left' }, button('WLAN-Aushang drucken', () => printWlan(d.wlan)))) : '',
       d.power ? h('div', { class: 'actions left' }, button('Neu starten', () => power('reboot', d)), button('Herunterfahren', () => power('poweroff', d))) : '',
@@ -1460,14 +1462,20 @@ async function viewAdmin() {
   if (!user.inviter) { go('#konto'); return; }
   const admin = h('div', { class: 'admin' }, loading());
   page('#verwaltung', 'Verwaltung', admin);
-  const device = user.admin && deviceSection();
+  const update = user.admin && api('GET', 'admin/update').catch(() => ({})), device = user.admin && deviceSection(update);
+  const updateBox = h('div', { class: 'hint', hidden: true });
+  if (update) update.then(u => {
+    if (u.state !== 'new') return;
+    updateBox.replaceChildren(h('p', {}, h('strong', {}, 'Update verfügbar'), `, veröffentlicht am ${dateOf(u.released)}. Installieren in der Konsole des Geräts, Daten und Einstellungen bleiben: `, h('code', {}, 'dartsboard-admin update')));
+    updateBox.hidden = false;
+  });
   const load = attempt(async () => {
     const data = await api('GET', 'admin');
     let who = '', role = 'user';
     const name = h('input', { id: 'invite-name', maxlength: 30, required: true, autocomplete: 'off' }), last = h('input', { id: 'invite-last', maxlength: 30, autocomplete: 'off' });
     const free = players.filter(p => !p.account && p.mine);
     const nameField = h('div', { class: 'pair' }, h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Vorname'), name), h('div', { class: 'field' }, h('label', { for: 'invite-last' }, 'Nachname'), last));
-    admin.replaceChildren(!data.requests.length ? '' : h('section', {}, h('h2', {}, 'Offene Anfragen'), h('ul', { class: 'people' }, data.requests.map(q =>
+    admin.replaceChildren(updateBox, !data.requests.length ? '' : h('section', {}, h('h2', {}, 'Offene Anfragen'), h('ul', { class: 'people' }, data.requests.map(q =>
       h('li', {}, h('span', {}, q.name, h('small', {}, `angefragt am ${dateOf(q.created)}`)), button('Freigeben', () => approveDialog(q, load), 'small primary'),
         button('Ablehnen', () => confirmDialog(`Anfrage von ${q.name} ablehnen?`, 'Die Anfrage wird gelöscht.', 'Ablehnen', async () => { await api('DELETE', 'admin/requests/' + q.id); await load(); }), 'small'))))),
     h('h2', {}, 'Einladen'), h('form', { class: 'narrow', onsubmit: attempt(async ev => {

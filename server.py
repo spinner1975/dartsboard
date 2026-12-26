@@ -27,6 +27,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -43,6 +45,9 @@ TRUSTED_PROXIES = set(os.environ.get("TRUSTED_PROXIES", "").split())
 RESTORE_WEB = os.environ.get("RESTORE_WEB", "").lower() == "ja"
 # Dürfen Admins das Gerät neu starten und herunterfahren? Ausführen kann das nur der getrennte Helfer deploy/dartsboard-power.
 POWER_WEB = os.environ.get("POWER_WEB", "").lower() == "ja"
+# Darf der Server bei GitHub nachsehen, ob es eine neuere Fassung gibt? Übertragen wird nichts über Spieler oder Zugänge.
+UPDATE_CHECK = os.environ.get("UPDATE_CHECK", "").lower() != "nein"
+UPDATE_API = os.environ.get("UPDATE_API", "https://api.github.com/repos/spinner1975/dartsboard")
 # Eigenes WLAN eines Raspberry Pi, eingerichtet mit: dartsboard-admin wlan ja
 WLAN = {"name": os.environ.get("WLAN_NAME", ""), "password": os.environ.get("WLAN_PASSWORD", ""), "address": f"http://10.42.0.1:{PORT}"}
 RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arbeitsspeicher und ist nach dem Start leer
@@ -1538,6 +1543,58 @@ def api_device(r):
             "power": POWER_WEB, "playing": playing, "wlan": WLAN if WLAN["name"] else None, "now": int(time.time())}
 
 
+def same_file(path, digest):
+    """Gleicht die Datei der Fassung bei GitHub? Verglichen wird mit deren Prüfsumme, Zeilenenden von Windows zählen nicht."""
+    try:
+        with open(path, "rb") as file:
+            data = file.read()
+    except OSError:
+        return False
+    return digest in (hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest() for d in (data, data.replace(b"\r\n", b"\n")))
+
+
+def ask_github(path):
+    request = urllib.request.Request(f"{UPDATE_API}/{path}", headers={"User-Agent": "dartsboard", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.loads(response.read(2_000_000))
+
+
+def look_for_update():
+    here = os.path.dirname(os.path.abspath(__file__))
+    commit = ask_github("commits/main")["commit"]
+    released = int(datetime.fromisoformat(commit["committer"]["date"].replace("Z", "+00:00")).timestamp())
+    tree = commit["tree"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+        raise ValueError("unerwartete Antwort")
+    places = {"server.py": os.path.join(here, "server.py"), **{f"deploy/{n}": f"/usr/local/sbin/{n}" for n in ("dartsboard-admin", "dartsboard-power", "dartsboard-wlan")}}
+    changed = False
+    for entry in ask_github(f"git/trees/{tree}?recursive=1")["tree"]:
+        path = places.get(entry["path"])
+        if re.fullmatch(r"static/[\w.-]+", entry["path"]):
+            path = os.path.join(here, entry["path"])
+        if path and entry["type"] == "blob" and not same_file(path, entry["sha"]):
+            changed = True
+    # Wer eine noch nicht veröffentlichte Fassung installiert hat, soll keine ältere angeboten bekommen
+    return {"state": "new" if changed and released > os.path.getmtime(os.path.abspath(__file__)) else "current", "released": released}
+
+
+update_lock, update_answer = threading.Lock(), {"until": 0, "result": None}
+
+
+def api_update(r):
+    """Gibt es eine neuere Fassung? Die Antwort gilt sechs Stunden, nach einem Fehler zehn Minuten."""
+    if not UPDATE_CHECK:
+        return {"state": "off"}
+    with update_lock:
+        if time.time() > update_answer["until"]:
+            try:
+                result, hours = look_for_update(), 6
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):  # kein Internet, GitHub antwortet nicht oder anders als erwartet
+                result, hours = {"state": "unknown"}, 1 / 6
+            update_answer.update(result=result, until=time.time() + hours * 3600)
+        return update_answer["result"]
+
+
 def game_running(con):
     return bool(con.execute("SELECT 1 FROM games WHERE status = 'open' AND updated > ?", (time.time() - 3600,)).fetchone())
 
@@ -1782,6 +1839,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "player"),
     ("GET", r"/api/admin", api_admin, "inviter"),
     ("GET", r"/api/admin/device", api_device, "admin"),
+    ("GET", r"/api/admin/update", api_update, "admin"),
     ("POST", r"/api/admin/backup", api_backup, "admin"),
     ("POST", r"/api/admin/restore", api_restore, "admin"),
     ("POST", r"/api/admin/power", api_power, "admin"),

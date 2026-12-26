@@ -88,10 +88,10 @@ Das Skript legt einen neuen, unprivilegierten Debian-Container an und installier
 Angelegt wird erst nach einer Bestätigung. Am Ende erscheint der Link, mit dem du den ersten Admin einrichtest.
 Im Heimnetz läuft die Seite über HTTP. Aus dem Internet nur über einen Reverse Proxy mit HTTPS erreichbar machen.
 
-Aktualisieren, im Container als root (Einstellungen und Daten bleiben):
+Aktualisieren, im Container als root:
 
 ```bash
-curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/main | tar xz -C /tmp && sh /tmp/dartsboard-main/deploy/install.sh
+dartsboard-admin update
 ```
 
 ## Installieren und aktualisieren ohne Proxmox
@@ -103,7 +103,7 @@ Zuerst die nötigen Pakete, sie fehlen auf schlanken Systemen oft (`sqlite3` nur
 apt update && apt install -y curl ca-certificates python3 sqlite3
 ```
 
-Dann herunterladen und installieren. Derselbe Befehl aktualisiert später auch, Einstellungen und Daten bleiben:
+Dann herunterladen und installieren:
 
 ```bash
 curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/main | tar xz -C /tmp && sh /tmp/dartsboard-main/deploy/install.sh
@@ -115,8 +115,14 @@ Beim ersten Mal fragt das Skript, ob die Seite im Heimnetz erreichbar sein soll.
 Programm in `/opt/dartsboard`, Einstellungen in `/etc/dartsboard.env`, Daten in `/var/lib/dartsboard/dartsboard.db`.
 Der erste Aufruf zeigt den Link für den ersten Admin.
 
+    sudo dartsboard-admin update                   # neue Fassung holen, Einstellungen und Daten bleiben
     sudo dartsboard-admin admin-link               # Einladung für einen neuen Admin
     sudo dartsboard-admin reset-link BENUTZERNAME  # Link für ein neues Passwort
+
+Vor jedem Update wird die Datenbank gesichert, die letzten fünf Kopien liegen in `/var/lib/dartsboard`.
+Gibt es eine neuere Fassung, zeigt die Verwaltung das Admins an. Dafür fragt der Server bei GitHub nach, höchstens alle sechs Stunden.
+Ausschalten mit `UPDATE_CHECK="nein"` in `/etc/dartsboard.env`.
+Kennt eine ältere Installation `update` noch nicht, einmal den Befehl zum Herunterladen und Installieren von oben ausführen.
 
 Sicherung: als Admin auf der Seite unter Verwaltung, Gerät, oder in der Konsole mit `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`.
 Zurückspielen, auch auf einem anderen Gerät:

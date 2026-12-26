@@ -1,5 +1,6 @@
 """Test gegen eine eigene Instanz mit leerer Datenbank: python3 test_api.py"""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = "3118"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -520,6 +522,7 @@ def run(env):
         kind, copy = res.headers["Content-Type"], res.read()
     expect("Sicherung ist eine Datenbank", (kind, copy[:15]), ("application/octet-stream", b"SQLite format 3"))
     expect("Letzte Sicherung gemerkt", time.time() - call("GET", "admin/device", cookie=admin)[1]["last_backup"] < 5, True)
+    update_tests(env, admin, nora)
     restore_tests(env, admin, nora, copy)
     power_tests(env, admin)
     with tempfile.TemporaryDirectory() as other:  # zurückspielen: ein zweiter Server startet mit der Datei
@@ -564,6 +567,63 @@ def run(env):
     for path in files:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}") as res:
             expect(f"Datei {path}", res.status, 200)
+
+
+def update_tests(env, admin, nora):
+    """Vergleich mit GitHub, das hier ein kleiner eigener Server spielt."""
+    root = os.path.dirname(os.path.abspath(SERVER))
+    state = {"date": "2099-01-01T00:00:00Z", "change": "", "broken": False, "asked": 0}
+
+    def sha(path):
+        with open(os.path.join(root, path), "rb") as file:
+            data = file.read()
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["asked"] += 1
+            paths = ["server.py", "README.md", *(f"static/{name}" for name in sorted(os.listdir(os.path.join(root, "static"))))]
+            if "commits" in self.path:
+                body = {"commit": {"committer": {"date": state["date"]}, "tree": {"sha": "a" * 40}}}
+            else:
+                body = {"tree": [{"path": p, "type": "blob", "sha": "0" * 40 if p in (state["change"], "README.md") else sha(p)} for p in paths]}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[1]" if state["broken"] else json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    github = ThreadingHTTPServer(("127.0.0.1", 3123), GitHub)
+    threading.Thread(target=github.serve_forever, daemon=True).start()
+
+    def ask(cookie=admin, times=1, **more):
+        server = subprocess.Popen([sys.executable, SERVER], env={**env, "PORT": "3122", "UPDATE_API": "http://127.0.0.1:3123", **more}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(0.7)
+            for _ in range(times):
+                req = urllib.request.Request("http://127.0.0.1:3122/api/admin/update", headers={"Cookie": cookie})
+                with urllib.request.urlopen(req) as res:
+                    answer = json.load(res)
+            return answer["state"]
+        except urllib.error.HTTPError as err:
+            return err.code
+        finally:
+            server.terminate()
+            server.wait()
+
+    expect("Gleiche Dateien: aktuell, die Anleitung zählt nicht", ask(), "current")
+    state.update(change="static/app.js", asked=0)
+    expect("Neuere Fassung, nur einmal nachgefragt", (ask(times=3), state["asked"]), ("new", 2))
+    state["date"] = "2001-01-01T00:00:00Z"
+    expect("Ältere Fassung wird nicht angeboten", ask(), "current")
+    state["broken"] = True
+    expect("Unerwartete Antwort", ask(), "unknown")
+    expect("Kein Internet", ask(UPDATE_API="http://127.0.0.1:9"), "unknown")
+    state["asked"] = 0
+    expect("Ausgeschaltet, und nicht für Benutzer", (ask(UPDATE_CHECK="nein"), ask(nora), state["asked"]), ("off", 403, 0))
+    github.shutdown()
+    github.server_close()
 
 
 def power_tests(env, admin):
