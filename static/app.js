@@ -28,6 +28,7 @@ const ICONS = {
   undo: 'M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', x: 'M6 6l12 12M18 6 6 18',
   grip: 'M5 9h14M5 15h14', plus: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7', people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21c0-4 3-7 7-7s7 3 7 7M16 3a4 4 0 0 1 0 8M18 14c3 1 4 4 4 7',
   back1: 'M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4',
+  logout: 'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',
 };
 const icon = name => Board.svg('svg', { viewBox: name === 'undo' ? '0 3 24 24' : '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, Board.svg('path', { d: ICONS[name] }));
 const button = (label, onclick, cls = '', props = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...props }, label);
@@ -129,9 +130,11 @@ function page(current, title, ...body) {
   app.replaceChildren(
     h('header', { class: 'top' }, h('a', { href: '#', class: 'brand' }, 'Dartsboard'),
       h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, text))),
-      h('a', { href: '#konto', class: 'account', 'aria-current': current === '#konto' ? 'page' : null }, user.name)),
+      h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
+        iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
 }
+async function logout() { await api('POST', 'logout'); user = null; go('#'); route(); }
 const loading = () => h('p', { class: 'quiet' }, 'Wird geladen …');
 
 // ---------- Anmeldung und Einladung ----------
@@ -1189,7 +1192,7 @@ async function viewAccount() {
     field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password' }, 'Leer lassen, wenn es bleiben soll'),
     field('Bisheriges Passwort', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
   ], 'Änderungen speichern', async d => { await api('POST', 'account', d); await start(); toast('Änderungen gespeichert'); }),
-  button('Abmelden', attempt(async () => { await api('POST', 'logout'); user = null; go('#'); route(); }), 'wide'),
+  button('Abmelden', attempt(logout), 'wide'),
   h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set),
     !installed && button('Als App installieren', attempt(installApp), 'wide'))), admin);
   if (!user.inviter) return;
