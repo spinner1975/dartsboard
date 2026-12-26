@@ -1250,9 +1250,10 @@ function showLink(link, title, text = `Der Link gilt ${link.days} Tage und nur e
     navigator.share && button('Teilen', () => navigator.share({ title: 'Dartsboard', text: title, url }).catch(() => {})), button('Link kopieren', copy, 'primary')));
 }
 /** Aushang: im Druck erscheint nur diese Seite. */
-function printPoster(url, text = 'Mitspielen? Code scannen und Zugang anfragen.') {
-  const poster = h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, text), qrSvg(url));
+async function printPoster(url, text = 'Mitspielen? Code scannen und Zugang anfragen.') {
+  const poster = h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, text), qrSvg(url), clubLogo());
   document.body.append(poster);
+  await poster.querySelector('.club')?.decode().catch(() => {}); // sonst fehlt das Logo im Druck, wenn es noch lädt
   window.addEventListener('afterprint', () => poster.remove(), { once: true });
   window.print();
 }

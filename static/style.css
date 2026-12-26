@@ -372,6 +372,7 @@ a.btn { text-decoration: none; }
   .poster { display: grid; justify-items: center; gap: 1.5rem; padding-top: 3rem; text-align: center; font-size: 1.6rem; }
   .poster h1 { font: 700 5rem/1 var(--num); }
   .poster .qr { width: 12cm; }
+  .poster .club { width: 5cm; height: 5cm; }
 }
 hr { width: 100%; margin: .4rem 0; border: 0; border-top: 1px solid var(--line); }
 
