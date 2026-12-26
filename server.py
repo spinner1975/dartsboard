@@ -141,6 +141,9 @@ def init_db():
     for table in ("players", "invites", "requests"):
         if "nick" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
             con.execute(f"ALTER TABLE {table} ADD COLUMN nick TEXT NOT NULL DEFAULT ''")
+    for table in ("players", "requests"):  # eigener Verein: zeigt das Vereinslogo der Seite
+        if "home" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN home INTEGER NOT NULL DEFAULT 0")
     con.execute("CREATE INDEX IF NOT EXISTS games_tournament ON games(tournament)")
     con.commit()
     con.close()
@@ -290,11 +293,11 @@ def ensure_username_free(con, username, own_id=0):
 
 
 def person(data):
-    """Angaben zum Spieler aus der Anfrage: (ganzer Name, Nachname, Verein, Spitzname). Pflicht ist nur der Vorname.
+    """Angaben zum Spieler aus der Anfrage: (ganzer Name, Nachname, Verein, Spitzname, eigener Verein). Pflicht ist nur der Vorname.
     "name" in der Datenbank ist immer der ganze Name, wie er überall angezeigt wird."""
     first, last, club, nick = (re.sub(r"\s+", " ", text(data, *field)) for field in (
         ("name", "Vorname", 30), ("last", "Nachname", 30, False), ("club", "Verein", 40, False), ("nick", "Spitzname", 20, False)))
-    return f"{first} {last}".strip(), last, club, nick
+    return f"{first} {last}".strip(), last, club, nick, int(data.get("home") in (True, "on"))  # "on" schickt der Haken im Formular
 
 
 def first_name(row):
@@ -557,7 +560,7 @@ def api_logout(r):
 
 def api_account(r):
     """Eigenen Namen, Benutzernamen und (wenn ausgefüllt) das Passwort ändern."""
-    name, last, club, nick = person(r.data)
+    name, last, club, nick, home = person(r.data)
     username = new_username(r.data)
     current = r.data.get("current")
     if not attempts.hit(("pw", r.user["id"]), 10):
@@ -575,7 +578,7 @@ def api_account(r):
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (r.user["id"],)).fetchone()
         if own:
             ensure_player_name_free(con, name, own["id"], nick)
-            con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (name, last, club, nick, own["id"]))
+            con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ?, home = ? WHERE id = ?", (name, last, club, nick, home, own["id"]))
         if hashed:
             con.execute("UPDATE users SET password = ? WHERE id = ?", (hashed, r.user["id"]))
             con.execute("DELETE FROM sessions WHERE user_id = ? AND token <> ?", (r.user["id"], r.session))
@@ -586,7 +589,8 @@ def api_account(r):
 def api_invite_check(r):
     with database() as con:
         row = find_invite(con, r.data)
-        return {"name": first_name(row), "last": row["last"], "club": row["club"], "nick": row["nick"], "username": row["username"], "reset": bool(row["user_id"])}
+        own = con.execute("SELECT home FROM players WHERE id = ?", (row["player_id"],)).fetchone()
+        return {"name": first_name(row), "last": row["last"], "club": row["club"], "nick": row["nick"], "home": bool(own and own["home"]), "username": row["username"], "reset": bool(row["user_id"])}
 
 
 def api_invite_accept(r):
@@ -606,7 +610,7 @@ def api_invite_accept(r):
             attempts.clear_user(row["username"].lower())
             audit(r, "passwort_per_link_gesetzt", ziel=row["username"])
         else:
-            name, last, club, nick = person(r.data)
+            name, last, club, nick, home = person(r.data)
             username = new_username(r.data)
             not_the_password(username, r.data["password"])
             ensure_username_free(con, username)
@@ -616,10 +620,10 @@ def api_invite_accept(r):
             user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                                   (username, name, hashed, *ROLES[role_of(row)], int(time.time()))).lastrowid
             if linked:  # bisherige Würfe gehören jetzt zu diesem Konto
-                con.execute("UPDATE players SET user_id = ?, name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (user_id, name, last, club, nick, linked["id"]))
+                con.execute("UPDATE players SET user_id = ?, name = ?, last = ?, club = ?, nick = ?, home = ? WHERE id = ?", (user_id, name, last, club, nick, home, linked["id"]))
             else:
-                con.execute("INSERT INTO players(name, last, club, nick, user_id, created_by, created) VALUES(?,?,?,?,?,?,?)",
-                            (name, last, club, nick, user_id, user_id, int(time.time())))
+                con.execute("INSERT INTO players(name, last, club, nick, home, user_id, created_by, created) VALUES(?,?,?,?,?,?,?,?)",
+                            (name, last, club, nick, home, user_id, user_id, int(time.time())))
             audit(r, "konto_per_einladung_erstellt", ziel=username, rolle=role_of(row))
         con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
         active = con.execute("SELECT active FROM users WHERE id = ?", (user_id,)).fetchone()["active"]
@@ -657,7 +661,7 @@ def api_request_check(r):
 def api_request(r):
     with database() as con:
         check_request_key(con, r.data)  # erst prüfen, dann das teure Hashen
-    (name, last, club, nick), username, password = person(r.data), new_username(r.data), new_password(r.data, *own_words(r.data))
+    (name, last, club, nick, home), username, password = person(r.data), new_username(r.data), new_password(r.data, *own_words(r.data))
     not_the_password(username, password)
     if not attempts.hit(("anfrage", r.client_ip()), 10):
         raise ApiError(429, "Zu viele Anfragen. Bitte in 15 Minuten noch einmal probieren.")
@@ -670,8 +674,8 @@ def api_request(r):
         ensure_username_free(con, username)
         if con.execute("SELECT 1 FROM requests WHERE username = ?", (username,)).fetchone():
             raise ApiError(409, "Dieser Benutzername ist schon vergeben. Bitte einen anderen wählen.")
-        con.execute("INSERT INTO requests(username, name, last, club, nick, password, created) VALUES(?,?,?,?,?,?,?)",
-                    (username, name, last, club, nick, hashed, int(time.time())))
+        con.execute("INSERT INTO requests(username, name, last, club, nick, home, password, created) VALUES(?,?,?,?,?,?,?,?)",
+                    (username, name, last, club, nick, home, hashed, int(time.time())))
     audit(r, "zugang_angefragt", ziel=username)
     return {}
 
@@ -700,8 +704,8 @@ def api_request_approve(r):
         if player is not None:
             con.execute("UPDATE players SET user_id = ? WHERE id = ?", (user_id, player))
         else:
-            con.execute("INSERT INTO players(name, last, club, nick, user_id, created_by, created) VALUES(?,?,?,?,?,?,?)",
-                        (name, row["last"], row["club"], row["nick"], user_id, user_id, int(time.time())))
+            con.execute("INSERT INTO players(name, last, club, nick, home, user_id, created_by, created) VALUES(?,?,?,?,?,?,?,?)",
+                        (name, row["last"], row["club"], row["nick"], row["home"], user_id, user_id, int(time.time())))
         con.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
     audit(r, "anfrage_freigegeben", ziel=row["username"], rolle=role)
     return {"name": name}
@@ -734,7 +738,7 @@ def api_request_key_off(r):
 
 def list_players(con, user):
     pictures = {(p["player_id"], p["kind"]): p["version"] for p in con.execute("SELECT player_id, kind, version FROM pictures")}
-    return [{"id": p["id"], "name": p["name"], "first": first_name(p), "last": p["last"], "club": p["club"], "nick": p["nick"], "account": p["user_id"] is not None,
+    return [{"id": p["id"], "name": p["name"], "first": first_name(p), "last": p["last"], "club": p["club"], "nick": p["nick"], "home": bool(p["home"]), "account": p["user_id"] is not None,
              "photo": pictures.get((p["id"], "photo")), "logo": pictures.get((p["id"], "logo")),
              "mine": bool(user["admin"]) or p["user_id"] == user["id"] or p["user_id"] is None and p["created_by"] == user["id"]}
             for p in con.execute("SELECT * FROM players ORDER BY name COLLATE NOCASE")]
@@ -751,22 +755,22 @@ def own_player(con, r):
 
 
 def api_player_create(r):
-    name, last, club, nick = person(r.data)
+    name, last, club, nick, home = person(r.data)
     with database(write=True) as con:
         ensure_player_name_free(con, name, nick=nick)
         if con.execute("SELECT count(*) FROM players").fetchone()[0] >= 500:
             raise ApiError(400, "Mehr als 500 Spieler sind nicht möglich.")
-        new = con.execute("INSERT INTO players(name, last, club, nick, created_by, created) VALUES(?,?,?,?,?,?)",
-                          (name, last, club, nick, r.user["id"], int(time.time()))).lastrowid
+        new = con.execute("INSERT INTO players(name, last, club, nick, home, created_by, created) VALUES(?,?,?,?,?,?,?)",
+                          (name, last, club, nick, home, r.user["id"], int(time.time()))).lastrowid
         return {"id": new, "players": list_players(con, r.user)}
 
 
 def api_player_update(r):
-    name, last, club, nick = person(r.data)
+    name, last, club, nick, home = person(r.data)
     with database(write=True) as con:
         row = own_player(con, r)
         ensure_player_name_free(con, name, row["id"], nick)
-        con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ? WHERE id = ?", (name, last, club, nick, row["id"]))
+        con.execute("UPDATE players SET name = ?, last = ?, club = ?, nick = ?, home = ? WHERE id = ?", (name, last, club, nick, home, row["id"]))
         if row["user_id"]:
             con.execute("UPDATE users SET name = ? WHERE id = ?", (name, row["user_id"]))
         return {"players": list_players(con, r.user)}
@@ -1185,7 +1189,7 @@ def api_invite_create(r):
             row = free_player(con, r, player)
             name, last, club, nick = row["name"], row["last"], row["club"], row["nick"]
         else:
-            name, last, club, nick = person(r.data)
+            name, last, club, nick, _ = person(r.data)
             ensure_player_name_free(con, name, nick=nick)
         link = create_invite(con, name, role, player_id=player, creator=r.user["id"], last=last, club=club, nick=nick)
     audit(r, "einladung_erstellt", name=name, rolle=role)

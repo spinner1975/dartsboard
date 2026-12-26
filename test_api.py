@@ -250,10 +250,20 @@ def run(env):
     expect("Zu langer Spitzname", call("PUT", f"players/{lena}", {"name": "Lena", "nick": "x" * 21}, admin)[0], 400)
     linked = call("POST", "admin/invites", {"player": lena}, admin)[1]["path"]
     expect("Einladung kennt den Spitznamen", call("POST", "invite/check", {"token": token(linked)})[1]["nick"], "Hammer")
+    home = lambda pid: get(pid)["home"]
+    expect("Eigener Verein ist erst einmal aus", home(lena), False)
+    call("PUT", f"players/{lena}", {"name": "Lena", "nick": "Hammer", "home": "on"}, admin)
+    expect("Haken für den eigenen Verein", home(lena), True)
+    linked = call("POST", "admin/invites", {"player": lena}, admin)[1]["path"]
+    expect("Einladung kennt den Haken", call("POST", "invite/check", {"token": token(linked)})[1]["home"], True)
+    call("PUT", f"players/{lena}", {"name": "Lena", "nick": "Hammer"}, admin)
+    expect("Haken wieder weg", home(lena), False)
+    expect("Neuer Spieler mit Haken", home(call("POST", "players", {"name": "Haken", "home": True}, admin)[1]["id"]), True)
     pia = call("POST", "admin/invites", {"name": "Pia", "last": "Probe"}, admin)[1]["path"]
     expect("Einladung füllt beide Namen vor", [call("POST", "invite/check", {"token": token(pia)})[1][k] for k in ("name", "last")], ["Pia", "Probe"])
-    cookie = call("POST", "invite/accept", {"token": token(pia), "username": "pia", "name": "Pia", "last": "Probe", "club": "DC Pia", "password": "Kuchen Regen Tor 7"})[2]
+    cookie = call("POST", "invite/accept", {"token": token(pia), "username": "pia", "name": "Pia", "last": "Probe", "club": "DC Pia", "home": "on", "password": "Kuchen Regen Tor 7"})[2]
     pia_id = call("GET", "state", cookie=cookie)[1]["user"]["player"]
+    expect("Haken aus der Einladung", home(pia_id), True)
     expect("Angaben aus der Einladung", parts(pia_id), ("Pia Probe", "Pia", "Probe", "DC Pia"))
     call("POST", "account", {"name": "Pia", "last": "Neu", "club": "", "username": "pia", "current": "Kuchen Regen Tor 7"}, cookie)
     expect("Eigene Angaben ändern", (parts(pia_id), call("GET", "state", cookie=cookie)[1]["user"]["name"]), (("Pia Neu", "Pia", "Neu", ""), "Pia Neu"))

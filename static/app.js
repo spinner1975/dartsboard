@@ -105,7 +105,8 @@ function personFields(p = {}, own = false) {
     field('Nachname', { name: 'last', value: p.last, maxlength: 30, autocomplete: own ? 'family-name' : 'off' })),
   field('Spitzname', { name: 'nick', value: p.nick, maxlength: 20, autocomplete: own ? 'nickname' : 'off' }, 'Steht im Spiel und im Turnier statt des ganzen Namens'),
   field('Verein', { name: 'club', value: p.club, maxlength: 40, autocomplete: 'off', list }),
-  h('datalist', { id: list }, [...new Set(players.map(x => x.club).filter(Boolean))].sort().map(c => h('option', { value: c })))];
+  h('datalist', { id: list }, [...new Set(players.map(x => x.club).filter(Boolean))].sort().map(c => h('option', { value: c }))),
+  (club || p.home) && h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'home', checked: p.home }), h('span', {}, 'Eigener Verein', h('small', {}, 'Zeigt automatisch das Vereinslogo dieser Seite')), clubLogo())];
 }
 /** Auswahl aus wenigen Möglichkeiten. options: [[Wert, Beschriftung], ...] */
 function choice(label, options, value, onchange) {
@@ -125,7 +126,10 @@ const nickText = p => p.nick && `„${p.nick}“`;
 /** Profilbild und Vereinslogo eines Spielers, soweit vorhanden. Der Name steht immer daneben, deshalb ohne Alternativtext. */
 const picture = (p, kind) => p && p[kind] && h('img', { class: kind, src: `/api/players/${p.id}/${kind}?v=${p[kind]}`, alt: '', decoding: 'sync' });
 const photoOf = id => picture(players.find(p => p.id === id), 'photo');
-const picturesOf = id => [photoOf(id), picture(players.find(p => p.id === id), 'logo')];
+/** Vereinslogo eines Spielers: mit dem Haken "Eigener Verein" das der Seite, sonst sein hochgeladenes. */
+const homeLogo = p => p && p.home && club && h('img', { class: 'logo', src: '/api/club-logo?v=' + club, alt: '', decoding: 'sync' });
+const logoOf = id => { const p = players.find(x => x.id === id); return homeLogo(p) || picture(p, 'logo'); };
+const picturesOf = id => [photoOf(id), logoOf(id)];
 const clubLogo = () => club && h('img', { class: 'logo club', src: '/api/club-logo?v=' + club, alt: 'Vereinslogo' });
 const dateOf = (s, time = true) => new Date(s * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) });
 const timeOf = s => new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
@@ -187,7 +191,7 @@ async function viewInvite(token) {
     return;
   }
   gate('Willkommen', h('p', {}, 'Lege deinen Zugang an. Unter deinem Namen erscheinst du in den Spielen.'), form([
-    personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick }, true),
+    personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick, home: info.home }, true),
     field('Benutzername', { name: 'username', minlength: 3, maxlength: 40, autocomplete: 'username', autocapitalize: 'none', required: true }, 'Zum Anmelden, ohne Leerzeichen'),
     password,
   ], 'Zugang anlegen', done));
@@ -1183,8 +1187,9 @@ function pictureRow(label, hint, path, square, show, saved) {
   draw();
   return row;
 }
-const playerPictures = (id, saved = () => {}) => [['photo', 'Profilbild', 'Wird quadratisch zugeschnitten'], ['logo', 'Vereinslogo', 'Am besten mit durchsichtigem Hintergrund']].map(([kind, label, hint]) =>
-  pictureRow(label, hint, `players/${id}/${kind}`, kind === 'photo', () => picture(players.find(p => p.id === id), kind), res => { ({ players } = res); saved(); }));
+const playerPictures = (id, saved = () => {}) => [['photo', 'Profilbild', 'Wird quadratisch zugeschnitten'], ['logo', 'Vereinslogo', 'Am besten mit durchsichtigem Hintergrund']].map(([kind, label, hint]) => kind === 'logo' && homeLogo(players.find(p => p.id === id))
+  ? h('div', { class: 'picture-row' }, logoOf(id), h('span', {}, h('strong', {}, label), h('small', {}, 'Kommt automatisch von dieser Seite, weil „Eigener Verein“ angehakt ist')))
+  : pictureRow(label, hint, `players/${id}/${kind}`, kind === 'photo', () => picture(players.find(p => p.id === id), kind), res => { ({ players } = res); saved(); }));
 
 // ---------- Spieler ----------
 
