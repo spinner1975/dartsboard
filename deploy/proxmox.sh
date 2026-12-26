@@ -157,7 +157,8 @@ inside sh -euc '
   rm /root/dartsboard.tar.gz
   cd /root/dartsboard
   sed -e "s|^BIND=.*|BIND=\"0.0.0.0\"|" -e "s|^PORT=.*|PORT=\"$1\"|" -e "s|^PUBLIC_URL=.*|PUBLIC_URL=\"$2\"|" \
-    -e "s|^TRUSTED_PROXIES=.*|TRUSTED_PROXIES=\"127.0.0.1 ::1${3:+ $3}\"|" deploy/dartsboard.env > /etc/dartsboard.env
+    -e "s|^TRUSTED_PROXIES=.*|TRUSTED_PROXIES=\"127.0.0.1 ::1${3:+ $3}\"|" \
+    -e "s|^RESTORE_WEB=.*|RESTORE_WEB=\"$([ -n "$2" ] && echo nein || echo ja)\"|" deploy/dartsboard.env > /etc/dartsboard.env
   chmod 644 /etc/dartsboard.env
   sh deploy/install.sh' sh "$PORT" "$PUBLIC_URL" "$PROXY" </dev/null
 

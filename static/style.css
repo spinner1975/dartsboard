@@ -331,6 +331,9 @@ main > section:empty { display: none; }
 .compare .cur { background: var(--panel); } .compare .cur button { color: var(--ink); text-decoration: none; }
 .compare th:first-child { padding-left: .7rem; }
 .person { font: 700 2.4rem/1 var(--num); margin: 2rem 0 .8rem; overflow-wrap: anywhere; }
+.compare { width: 100%; border-collapse: collapse; margin-bottom: 1rem; font-variant-numeric: tabular-nums; }
+.compare th, .compare td { padding: .45rem .3rem; border-bottom: 1px solid var(--line); text-align: right; }
+.compare tbody th { color: var(--soft); font-weight: 400; text-align: left; } .compare td { font-weight: 700; }
 .facts { columns: 18rem 2; column-gap: 3rem; margin-bottom: 2rem; }
 .facts div { display: flex; justify-content: space-between; gap: 1rem; padding: .45rem 0; border-bottom: 1px solid var(--line); break-inside: avoid; }
 .facts dt { color: var(--soft); } .facts dd { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }

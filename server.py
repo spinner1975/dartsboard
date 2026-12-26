@@ -20,9 +20,11 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +39,8 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 # Adresse für Einladungslinks, z. B. https://darts.example.org. Leer: Adresse, die der Admin gerade nutzt.
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 TRUSTED_PROXIES = set(os.environ.get("TRUSTED_PROXIES", "").split())
+# Dürfen Admins eine Sicherung über die Webseite zurückspielen? In der Konsole geht es immer.
+RESTORE_WEB = os.environ.get("RESTORE_WEB", "").lower() == "ja"
 
 SESSION_DAYS = 90
 INVITE_DAYS = 7
@@ -45,6 +49,7 @@ REQUEST_DAYS = 30  # so lange bleibt eine unbearbeitete Anfrage gespeichert
 MAX_REQUESTS = 50
 COOKIE = "dartsboard"
 MAX_BODY = 262144
+MAX_RESTORE = 64 * 1024 * 1024  # größte Sicherung, die sich über die Webseite zurückspielen lässt
 MAX_EVENTS = 6000
 MAX_BOARDS = 8  # Scheiben je Turnier
 MODES = ("x01", "cricket", "shanghai", "clock", "fox")
@@ -112,9 +117,10 @@ def database(write=False):
         con.close()
 
 
-def init_db():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    con = sqlite3.connect(DB)
+def init_db(path=DB):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA trusted_schema=OFF")
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     for table in ("users", "invites"):  # Datenbanken aus der Zeit vor den Rollen
@@ -474,6 +480,12 @@ def api_icon_save(r):
 
 # ---------- Vereinslogo der Seite ----------
 
+class Download:
+    """Antwort, die statt JSON eine Datei liefert."""
+    def __init__(self, data):
+        self.data = data
+
+
 class Picture:
     """Antwort, die statt JSON ein Bild liefert. Die Adresse enthält die Version, der Browser darf es also behalten."""
     def __init__(self, data):
@@ -578,17 +590,23 @@ def api_logout(r):
     return {}
 
 
-def api_account(r):
-    """Eigenen Namen, Benutzernamen und (wenn ausgefüllt) das Passwort ändern."""
-    name, last, club, nick, home = person(r.data)
-    username = new_username(r.data)
+def confirm_password(r, wrong):
+    """Eigenes Passwort noch einmal verlangen, damit ein offen liegendes Gerät dafür nicht genügt."""
     current = r.data.get("current")
     if not attempts.hit(("pw", r.user["id"]), 10):
         audit(r, "konto_gesperrt")
         raise ApiError(429, "Zu viele Versuche. Bitte in 15 Minuten noch einmal probieren.")
     if not isinstance(current, str) or len(current) > 200 or not check_password(current, r.user["password"]):
         audit(r, "konto_falsches_passwort")
-        raise ApiError(400, "Das bisherige Passwort stimmt nicht.")
+        raise ApiError(400, wrong)
+    return current
+
+
+def api_account(r):
+    """Eigenen Namen, Benutzernamen und (wenn ausgefüllt) das Passwort ändern."""
+    name, last, club, nick, home = person(r.data)
+    username = new_username(r.data)
+    current = confirm_password(r, "Das bisherige Passwort stimmt nicht.")
     password = new_password(r.data, *own_words(r.data)) if r.data.get("password") else None
     not_the_password(username, password or current)
     hashed = hash_password(password) if password else None
@@ -1461,6 +1479,236 @@ def api_user_reset(r):
     return link
 
 
+# ---------- Gerät: Status und Sicherung ----------
+
+def read_line(path):
+    try:
+        with open(path, encoding="utf-8") as file:
+            return file.readline().strip("\0\n ")
+    except (OSError, ValueError):
+        return ""
+
+
+def cpu_temperature():
+    """Grad Celsius oder None, wenn das System keinen Prozessorfühler zeigt."""
+    base = "/sys/class/thermal"
+    for zone in sorted(os.listdir(base)) if os.path.isdir(base) else ():
+        value = read_line(f"{base}/{zone}/temp")
+        if read_line(f"{base}/{zone}/type") in ("cpu-thermal", "cpu_thermal", "x86_pkg_temp", "soc_thermal", "soc-thermal") and value.isdigit():
+            return round(int(value) / 1000)
+    return None
+
+
+def memory():
+    """(frei, gesamt) in Byte, (None, None) außerhalb von Linux."""
+    found = {}
+    try:
+        with open("/proc/meminfo", encoding="ascii") as file:
+            for line in file:
+                key, value = line.split(":")
+                found[key] = int(value.split()[0]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return found.get("MemAvailable"), found.get("MemTotal")
+
+
+def lan_address():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # sendet nichts, zeigt nur die eigene Adresse im Netz
+            return probe.getsockname()[0]
+    except OSError:
+        return None
+
+
+def api_device(r):
+    disk, (free, total), uptime = shutil.disk_usage(DATA_DIR), memory(), read_line("/proc/uptime").split()
+    with database() as con:
+        saved = load_setting(con, "letzte_sicherung", None)
+    return {"model": read_line("/proc/device-tree/model") or None, "host": socket.gethostname(), "address": lan_address(), "port": PORT,
+            "temperature": cpu_temperature(), "disk_free": disk.free, "disk_total": disk.total, "memory_free": free, "memory_total": total,
+            "started": int(time.time() - float(uptime[0])) if uptime else None, "database": os.path.getsize(DB),
+            "updated": int(os.path.getmtime(os.path.abspath(__file__))), "last_backup": saved, "restore": RESTORE_WEB}
+
+
+backup_lock = threading.Lock()
+TEMP = "zwischenablage-"
+# Zurückgespielte Tabellen, Eltern vor Kindern. Anmeldungen und Einladungen einer Sicherung gelten nie.
+RESTORED = ("users", "players", "tournaments", "games", "requests", "pictures", "settings")
+JSON_COLUMNS = {("games", "config"): dict, ("games", "events"): list, ("games", "result"): dict, ("tournaments", "config"): dict,
+                ("tournaments", "players"): list, ("tournaments", "walkovers"): dict, ("settings", "value"): object}
+NOT_A_BACKUP = "Das ist keine gültige Sicherung von Dartsboard. Es wurde nichts geändert."
+
+
+def api_backup(r):
+    """Ganze Datenbank als Datei. Ohne Anmeldungen und offene Einladungen, damit sie niemandem Zugang verschafft."""
+    confirm_password(r, "Das Passwort stimmt nicht.")
+    if not backup_lock.acquire(blocking=False):
+        raise ApiError(409, "Es wird gerade schon eine Sicherung erstellt. Bitte gleich noch einmal probieren.")
+    try:
+        # neben der Datenbank: /tmp liegt oft im Arbeitsspeicher
+        with tempfile.TemporaryDirectory(prefix=TEMP, dir=DATA_DIR) as folder:
+            path = os.path.join(folder, "sicherung.db")
+            source, copy = sqlite3.connect(DB, timeout=10), sqlite3.connect(path, isolation_level=None)
+            try:
+                source.backup(copy)
+                copy.execute("PRAGMA journal_mode=DELETE")
+                copy.execute("DELETE FROM sessions")
+                copy.execute("DELETE FROM invites")
+                copy.execute("VACUUM")  # sonst stünden die gelöschten Zeilen noch in der Datei
+            finally:
+                source.close()
+                copy.close()
+            with open(path, "rb") as file:
+                data = file.read()
+    finally:
+        backup_lock.release()
+    with database(write=True) as con:
+        save_setting(con, "letzte_sicherung", int(time.time()))
+    audit(r, "sicherung_heruntergeladen")
+    return Download(data)
+
+
+def columns(con, table):
+    return {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
+
+
+def quoted(names):
+    return ", ".join(f'"{name}"' for name in names)  # "match" ist in SQLite auch ein Schlüsselwort
+
+
+def valid_row(table, kinds, row):
+    """Die Datei kann von Hand verändert sein: Jeder Wert muss zu seiner Spalte passen."""
+    for (name, kind), value in zip(kinds.items(), row):
+        if value is not None and not isinstance(value, {"INTEGER": int, "TEXT": str, "BLOB": bytes}[kind]):
+            return False
+        if (table, name) in JSON_COLUMNS and not isinstance(json.loads(value), JSON_COLUMNS[table, name]):
+            return False
+    values = dict(zip(kinds, row))
+    if "password" in values and not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", values["password"]):
+        return False
+    if table == "users":
+        return values["admin"] in (0, 1) and values["inviter"] in (-1, 0, 1, 2)
+    if table == "settings" and values["key"] == "farben":
+        stored = json.loads(values["value"])
+        return isinstance(stored, dict) and all(key in COLORS and isinstance(c, str) and re.fullmatch("#[0-9a-f]{6}", c) for key, c in stored.items())
+    if table == "settings" and values["key"] in ("app_symbol", "vereinslogo"):
+        return isinstance(json.loads(values["value"]), dict)
+    return True
+
+
+def read_backup(path):
+    """Datei prüfen und alle Zeilen lesen: {Tabelle: (Spalten, Zeilen)}. Übernommen werden nur Daten, nie der Aufbau der fremden Datei."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA trusted_schema=OFF")
+        parts = con.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+        known = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
+        tables = {name for kind, name in parts if kind == "table"}
+        if not {"users", "players", "games", "settings"} <= tables <= known or any(kind not in ("table", "index") for kind, _ in parts):
+            raise ApiError(400, NOT_A_BACKUP)
+        if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ApiError(400, NOT_A_BACKUP)
+        con.close()
+        init_db(path)  # ältere Sicherungen auf den heutigen Stand bringen
+        con = sqlite3.connect(path)
+        con.execute("PRAGMA trusted_schema=OFF")
+        if con.execute("PRAGMA foreign_key_check").fetchone():
+            raise ApiError(400, NOT_A_BACKUP)
+        content = {}
+        with database() as live:
+            for table in RESTORED:
+                kinds = columns(live, table)
+                if set(columns(con, table)) - set(kinds):
+                    raise ApiError(400, "Diese Sicherung stammt aus einer neueren Fassung von Dartsboard. Bitte zuerst das Programm aktualisieren.")
+                rows = con.execute(f"SELECT {quoted(kinds)} FROM {table}").fetchall()
+                if not all(valid_row(table, kinds, row) for row in rows):
+                    raise ApiError(400, NOT_A_BACKUP)
+                content[table] = list(kinds), rows
+        content["numbers"] = con.execute("SELECT name, seq FROM sqlite_sequence").fetchall()
+        return content
+    except (sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError):
+        raise ApiError(400, NOT_A_BACKUP) from None
+    finally:
+        con.close()
+
+
+def summary(con):
+    count = lambda table: con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    return {"users": count("users"), "players": count("players"), "games": count("games"), "last": con.execute("SELECT max(started) FROM games").fetchone()[0]}
+
+
+def api_restore(r):
+    """Sicherung zurückspielen. Der Körper ist eine Zeile JSON {current, replace}, danach folgt die Datei.
+    Ohne replace wird nur geprüft und gegenübergestellt."""
+    if not RESTORE_WEB:
+        raise ApiError(403, "Zurückspielen über die Webseite ist auf diesem Gerät ausgeschaltet.")
+    length = r.body_length(MAX_RESTORE)
+    if shutil.disk_usage(DATA_DIR).free < 4 * length + 2 * os.path.getsize(DB):
+        raise ApiError(507, "Auf dem Gerät ist zu wenig Speicher frei.")
+    if not backup_lock.acquire(blocking=False):
+        raise ApiError(409, "Es läuft gerade schon eine Sicherung. Bitte gleich noch einmal probieren.")
+    try:
+        with tempfile.TemporaryDirectory(prefix=TEMP, dir=DATA_DIR) as folder:
+            path = os.path.join(folder, "sicherung.db")
+            head = r.rfile.readline(min(length, 4096))
+            left = length - len(head)
+            with open(path, "wb") as file:
+                while left:
+                    part = r.rfile.read(min(left, 65536))
+                    if not part:
+                        raise ApiError(400, "Die Datei ist nicht vollständig angekommen.")
+                    file.write(part)
+                    left -= len(part)
+            r.data = r.parse(head)
+            confirm_password(r, "Das Passwort stimmt nicht.")
+            content = read_backup(path)
+            names, users = content["users"]
+            if not any(row[names.index("admin")] and row[names.index("active")] for row in users):
+                raise ApiError(400, "In dieser Sicherung gibt es keinen Admin. Danach käme niemand mehr in die Verwaltung.")
+            games, started = content["games"][1], content["games"][0].index("started")
+            result = {"file": {"users": len(users), "players": len(content["players"][1]), "games": len(games),
+                               "last": max((row[started] for row in games), default=None)}, "replaced": False}
+            if r.data.get("replace") is not True:
+                with database() as con:
+                    return {**result, "now": summary(con)}
+            replace_all(content)
+    finally:
+        backup_lock.release()
+    audit(r, "sicherung_zurueckgespielt", spiele=len(games))
+    return {**result, "replaced": True}
+
+
+def replace_all(content):
+    """Alles in einem Schritt ersetzen: Entweder klappt es ganz, oder es bleibt, wie es war."""
+    with database(write=True) as con:
+        if con.execute("SELECT 1 FROM games WHERE status = 'open' AND updated > ?", (time.time() - 3600,)).fetchone():
+            raise ApiError(409, "Gerade läuft noch ein Spiel. Bitte erst beenden oder abbrechen.")
+        # Die Schreibsperre gilt schon, die Kopie enthält also genau den Stand, der gleich ersetzt wird
+        kept = f"{DB}.web-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        source, copy = sqlite3.connect(DB, timeout=10), sqlite3.connect(kept)
+        try:
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            source.close()
+            copy.close()
+        os.chmod(kept, 0o600)
+        con.execute("PRAGMA defer_foreign_keys=ON")
+        for table in ("sessions", "invites", *reversed(RESTORED)):
+            con.execute(f"DELETE FROM {table}")
+        for table in RESTORED:
+            names, rows = content[table]
+            con.executemany(f"INSERT INTO {table}({quoted(names)}) VALUES({', '.join('?' * len(names))})", rows)
+        for table, number in content["numbers"]:  # Nummern gelöschter Spieler und Spiele nicht neu vergeben
+            if table in RESTORED and isinstance(number, int):
+                con.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = ?", (number, table))
+    # Nur die letzten fünf Kopien dieses Wegs behalten, sonst läuft der Speicher voll
+    folder, start = os.path.split(DB + ".web-")
+    for name in sorted(n for n in os.listdir(folder) if n.startswith(start))[:-5]:
+        os.remove(os.path.join(folder, name))
+
+
 # (Methode, Pfad, Funktion, wer darf: all, user = jeder Angemeldete, player = alle außer Zuschauern, inviter, host, admin)
 ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("GET", r"/api/state", api_state, "all"),
@@ -1498,6 +1746,9 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("PUT", r"/api/tournaments/([0-9]{1,15})/boards", api_tournament_boards, "player"),
     ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "player"),
     ("GET", r"/api/admin", api_admin, "inviter"),
+    ("GET", r"/api/admin/device", api_device, "admin"),
+    ("POST", r"/api/admin/backup", api_backup, "admin"),
+    ("POST", r"/api/admin/restore", api_restore, "admin"),
     ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
     ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
     ("POST", r"/api/admin/request-key", api_request_key_new, "admin"),
@@ -1570,7 +1821,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "WHERE s.token = ? AND s.expires > ? AND u.active = 1",
                                         (self.session, time.time())).fetchone()
 
-    def read_body(self, limit):
+    def body_length(self, limit):
         # Eigener Header: Fremde Webseiten können ihn nicht ohne Erlaubnis mitsenden (CSRF-Schutz).
         if self.headers.get("X-Darts") != "1":
             raise ApiError(403, "Anfrage abgelehnt.")
@@ -1580,8 +1831,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Ungültige Anfrage.") from None
         if not 0 <= length <= limit:
             raise ApiError(413, "Anfrage zu groß.")
+        return length
+
+    def parse(self, body):
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            data = json.loads(body or b"{}")
         except (ValueError, RecursionError):
             raise ApiError(400, "Ungültige Anfrage.") from None
         if not isinstance(data, dict):
@@ -1596,7 +1850,8 @@ class Handler(BaseHTTPRequestHandler):
             self.query = {k: v[0] for k, v in parse_qs(query).items()}
             self.arg = int(match[1]) if match.groups() else None
             self.load_user()
-            self.data = {} if method == "GET" else self.read_body(MAX_BODY if self.user else 16384)
+            # Eine Sicherung liest api_restore selbst, sie ist zu groß für den Arbeitsspeicher
+            self.data = {} if method == "GET" or func is api_restore else self.parse(self.rfile.read(self.body_length(MAX_BODY if self.user else 16384)))
             if role != "all" and not self.user:
                 raise ApiError(401, "Bitte zuerst anmelden.")
             if role == "player" and role_of(self.user) == "viewer":
@@ -1623,6 +1878,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 print(f"Fehler bei {self.command} {url.path}: {error!r}", file=sys.stderr, flush=True)
                 status, result = 500, {"error": "Auf dem Server ist ein Fehler aufgetreten. Bitte später noch einmal probieren."}
+            if isinstance(result, Download):
+                self.reply(status, result.data, "application/octet-stream", "no-store")
+                return
             if isinstance(result, Picture):
                 self.reply(status, result.data, "image/png", "private, max-age=31536000, immutable")
                 return
@@ -1668,12 +1926,7 @@ def local_url():
     """Adresse für Links in der Konsole, wenn keine öffentliche Adresse eingestellt ist."""
     host = BIND
     if BIND in ("0.0.0.0", "::", ""):
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                probe.connect(("192.0.2.1", 9))  # sendet nichts, zeigt nur die eigene Adresse im Netz
-                host = probe.getsockname()[0]
-        except OSError:
-            host = "<server>"
+        host = lan_address() or "<server>"
     return f"http://{f'[{host}]' if ':' in host else host}:{PORT}"
 
 
@@ -1681,6 +1934,9 @@ def main():
     init_db()
     command = sys.argv[1] if len(sys.argv) > 1 else "serve"
     if command == "serve":
+        for name in os.listdir(DATA_DIR):  # Reste, falls beim letzten Mal der Strom ausfiel
+            if name.startswith(TEMP):
+                shutil.rmtree(os.path.join(DATA_DIR, name), ignore_errors=True)
         ThreadingHTTPServer.daemon_threads = True
         print(f"Dartsboard läuft auf {BIND}:{PORT}, Daten in {DATA_DIR}", flush=True)
         ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

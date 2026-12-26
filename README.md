@@ -19,6 +19,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
+- Verwaltung zeigt Temperatur, Speicher und Adresse des Geräts und lädt eine Sicherung herunter.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 
 ## Bilder
@@ -117,7 +118,14 @@ Der erste Aufruf zeigt den Link für den ersten Admin.
     sudo dartsboard-admin admin-link               # Einladung für einen neuen Admin
     sudo dartsboard-admin reset-link BENUTZERNAME  # Link für ein neues Passwort
 
-Sicherung: `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`
+Sicherung: als Admin auf der Seite unter Verwaltung, Gerät, oder in der Konsole mit `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`.
+Zurückspielen, auch auf einem anderen Gerät:
+
+    sudo dartsboard-admin restore DATEI
+
+Der bisherige Stand bleibt dabei neben der Datenbank liegen, und alle melden sich neu an.
+Mit `RESTORE_WEB="ja"` in `/etc/dartsboard.env` geht es auch auf der Seite unter Verwaltung, Gerät. Das ist nur im Heimnetz empfohlen;
+das Proxmox-Skript schaltet es ein, wenn keine öffentliche Adresse angegeben ist.
 
 ## Tests
 

@@ -35,6 +35,13 @@ if [ ! -f "$ENV_FILE" ]; then
       [nN]*) ;;
       *) sed -i 's/^BIND=.*/BIND="0.0.0.0"/' "$ENV_FILE" ;;
     esac
+    echo "Dürfen Admins eine Sicherung auch über die Webseite zurückspielen?"
+    echo "Praktisch im Heimnetz, nicht empfohlen, wenn die Seite aus dem Internet erreichbar ist."
+    printf "[j/N] "
+    read -r ANTWORT || ANTWORT=n
+    case "$ANTWORT" in
+      [jJyY]*) sed -i 's/^RESTORE_WEB=.*/RESTORE_WEB="ja"/' "$ENV_FILE" ;;
+    esac
   fi
 else
   NEU=0

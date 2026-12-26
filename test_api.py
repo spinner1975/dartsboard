@@ -504,6 +504,40 @@ def run(env):
     reset = token(call("POST", f"admin/users/{nora_id}/reset", {}, admin)[1]["path"])
     expect("Link für neues Passwort", [call("POST", "invite/accept", {"token": reset, "password": pw})[0] for pw in ("Nora-Nora-123", "Kuchen Regen Tor 7")], [400, 200])
 
+    # Gerät und Sicherung nur für Admins
+    expect("Gerät und Sicherung nur für Admins", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, who)[0] for m, p in (("GET", "device"), ("POST", "backup")) for who in (nora, None)], [401] * 4)
+    nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
+    expect("Benutzer kommen nicht heran", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, nora)[0] for m, p in (("GET", "device"), ("POST", "backup"))], [403] * 2)
+    device = call("GET", "admin/device", cookie=admin)[1]
+    expect("Zurückspielen ist ohne Einstellung aus", (device["restore"], call("POST", "admin/restore", {}, admin)[0]), (False, 403))
+    expect("Gerätestatus", (0 < device["disk_free"] <= device["disk_total"], device["database"] > 0, device["last_backup"]), (True, True, None))
+    expect("Sicherung nur mit richtigem Passwort", [call("POST", "admin/backup", {"current": pw}, admin)[0] for pw in ("falsch", None, "")], [400] * 3)
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/admin/backup", method="POST", data=json.dumps({"current": "Kuchen Regen Tor 7"}).encode(), headers={"X-Darts": "1", "Cookie": admin})
+    with urllib.request.urlopen(req) as res:
+        kind, copy = res.headers["Content-Type"], res.read()
+    expect("Sicherung ist eine Datenbank", (kind, copy[:15]), ("application/octet-stream", b"SQLite format 3"))
+    expect("Letzte Sicherung gemerkt", time.time() - call("GET", "admin/device", cookie=admin)[1]["last_backup"] < 5, True)
+    restore_tests(env, admin, nora, copy)
+    with tempfile.TemporaryDirectory() as other:  # zurückspielen: ein zweiter Server startet mit der Datei
+        with open(os.path.join(other, "dartsboard.db"), "wb") as file:
+            file.write(copy)
+        con, old = (sqlite3.connect(os.path.join(folder, "dartsboard.db")) for folder in (other, env["DATA_DIR"]))
+        same = [con.execute(q).fetchall() == old.execute(q).fetchall() for q in ("SELECT * FROM users", "SELECT * FROM players", "SELECT * FROM games", "SELECT * FROM tournaments", "SELECT * FROM pictures")]
+        empty = [con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("sessions", "invites")]
+        hashes = [row[0].encode() in copy for row in old.execute("SELECT token FROM sessions UNION SELECT token FROM invites")]
+        con.close()
+        old.close()
+        expect("Sicherung vollständig, ohne Anmeldungen und Einladungen", (same, empty, any(hashes), len(hashes) > 3), ([True] * 5, [0, 0], False, True))
+        second = subprocess.Popen([sys.executable, SERVER], env={**env, "DATA_DIR": other, "PORT": "3119"}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1)
+            req = urllib.request.Request("http://127.0.0.1:3119/api/login", method="POST", data=json.dumps({"username": "nora", "password": "Kuchen Regen Tor 7"}).encode(), headers={"X-Darts": "1"})
+            with urllib.request.urlopen(req) as res:
+                expect("Anmeldung an der zurückgespielten Sicherung", res.status, 200)
+        finally:
+            second.terminate()
+            second.wait()
+
     codes = [call("POST", "login", {"username": "chef", "password": "falsch-falsch"})[0] for _ in range(11)]
     expect("Passwort raten wird gesperrt", codes, [401] * 10 + [429])
     expect("Von einer anderen Adresse bleibt die Anmeldung möglich",
@@ -526,6 +560,93 @@ def run(env):
     for path in files:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}") as res:
             expect(f"Datei {path}", res.status, 200)
+
+
+def restore_tests(env, admin, nora, copy):
+    """Zurückspielen über die Webseite, an einem eigenen Server mit derselben Datenbank."""
+    port = "3120"
+    good = "Kuchen Regen Tor 7"
+
+    def send(data, cookie, replace=False, current=good, header=True):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/admin/restore", method="POST", headers={"Cookie": cookie, **({"X-Darts": "1"} if header else {})},
+                                     data=json.dumps({"current": current, "replace": replace}).encode() + b"\n" + data)
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.load(res)
+        except urllib.error.HTTPError as err:
+            return err.code, json.load(err)
+
+    def changed(*commands):
+        path = os.path.join(folder, "geaendert")
+        with open(path, "wb") as file:
+            file.write(copy)
+        con = sqlite3.connect(path)
+        for command in commands:
+            con.execute(command)
+        con.commit()
+        con.close()
+        with open(path, "rb") as file:
+            return file.read()
+
+    with tempfile.TemporaryDirectory() as folder:
+        data_dir = os.path.join(folder, "daten")
+        os.mkdir(data_dir)
+        live = os.path.join(data_dir, "dartsboard.db")
+        source, target = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db")), sqlite3.connect(live)
+        source.backup(target)
+        target.execute("UPDATE games SET updated = 1")
+        target.execute("INSERT INTO players(name, created) VALUES('Nur jetzt', 1)")
+        target.commit()
+        source.close()
+        ask = lambda q: target.execute(q).fetchall()
+        dump = lambda: [ask(f"SELECT * FROM {t}") for t in ("users", "players", "games", "tournaments", "pictures", "settings", "sessions", "invites")]
+        server = subprocess.Popen([sys.executable, SERVER], env={**env, "DATA_DIR": data_dir, "PORT": port, "RESTORE_WEB": "ja"}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1)
+            before = dump()
+            expect("Zurückspielen nur für Admins mit Passwort", [send(copy, nora)[0], send(copy, "")[0], send(copy, admin, current="falsch")[0], send(copy, admin, header=False)[0]], [403, 401, 400, 403])
+            evil = {"kein SQLite": b"kaputt" * 100, "leer": b"", "abgeschnitten": copy[:len(copy) // 2],
+                    "Auslöser": changed("CREATE TRIGGER t AFTER INSERT ON users BEGIN DELETE FROM players; END"),
+                    "Ansicht": changed("CREATE VIEW v AS SELECT 1"), "fremde Tabelle": changed("CREATE TABLE x(a)"),
+                    "falscher Typ": changed("UPDATE games SET started = 'x' WHERE id = (SELECT min(id) FROM games)"),
+                    "kaputtes JSON": changed("UPDATE games SET events = '{' WHERE id = (SELECT min(id) FROM games)"),
+                    "falsche Farbe": changed("INSERT OR REPLACE INTO settings VALUES('farben', '{\"farbe\": \"<script>\"}')"),
+                    "neuere Fassung": changed("ALTER TABLE users ADD COLUMN neu TEXT"), "kein Admin": changed("UPDATE users SET admin = 0")}
+            server_answers = {}
+            for name, data in evil.items():
+                server_answers[name] = send(data, admin, True)
+                if len(server_answers) % 6 == 0:  # neu starten, sonst greift die Sperre nach zehn Passworteingaben
+                    server.terminate()
+                    server.wait()
+                    server = subprocess.Popen([sys.executable, SERVER], env={**env, "DATA_DIR": data_dir, "PORT": port, "RESTORE_WEB": "ja"}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                    time.sleep(1)
+            expect("Falsche Dateien abgelehnt", {name: status for name, (status, _) in server_answers.items()}, {name: 400 for name in evil})
+            status, preview = send(copy, admin)
+            expect("Vorschau", (status, preview["replaced"], preview["now"]["players"] - preview["file"]["players"]), (200, False, 1))
+            expect("Bisher nichts geändert", dump() == before, True)
+            target.execute("UPDATE games SET status = 'open', updated = ? WHERE id = (SELECT max(id) FROM games)", (int(time.time()),))
+            target.commit()
+            expect("Nicht während eines Spiels", send(copy, admin, True)[0], 409)
+            target.execute("UPDATE games SET updated = 1")
+            target.commit()
+            status, answer = send(copy, admin, True)
+            expect("Zurückgespielt", (status, answer.get("replaced")), (200, True))
+            path = os.path.join(folder, "vergleich")
+            with open(path, "wb") as file:
+                file.write(copy)
+            wanted = sqlite3.connect(path)
+            expect("Stand der Sicherung", [ask(f"SELECT * FROM {t}") == wanted.execute(f"SELECT * FROM {t}").fetchall() for t in ("users", "players", "games", "tournaments", "pictures", "settings", "requests")], [True] * 7)
+            wanted.close()
+            expect("Alle abgemeldet", (ask("SELECT count(*) FROM sessions"), send(copy, admin)[0]), ([(0,)], 401))
+            kept = [n for n in os.listdir(data_dir) if ".web-" in n]
+            old = sqlite3.connect(os.path.join(data_dir, kept[0]))
+            expect("Bisheriger Stand aufgehoben", (len(kept), old.execute("SELECT count(*) FROM players WHERE name = 'Nur jetzt'").fetchone()), (1, (1,)))
+            old.close()
+            expect("Keine Reste", [n for n in os.listdir(data_dir) if n.startswith("zwischenablage")], [])
+        finally:
+            server.terminate()
+            server.wait()
+            target.close()
 
 
 if __name__ == "__main__":

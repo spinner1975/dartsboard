@@ -2,9 +2,40 @@
 # Verwaltungsbefehle für Dartsboard (als root):
 #   dartsboard-admin admin-link              Einladung für einen neuen Admin
 #   dartsboard-admin reset-link BENUTZERNAME  Link für ein neues Passwort
+#   dartsboard-admin restore DATEI           Sicherung zurückspielen
 set -eu
 set -a
 . /etc/dartsboard.env
 set +a
 export DATA_DIR="${DATA_DIR:-/var/lib/dartsboard}"
+if [ "${1:-}" = restore ]; then
+  [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen (z. B. mit sudo)." >&2; exit 1; }
+  [ -f "${2:-}" ] || { echo "Aufruf: dartsboard-admin restore DATEI" >&2; exit 1; }
+  DB="$DATA_DIR/dartsboard.db"
+  NEW="$DB.neu"
+  trap 'rm -f "$NEW"' EXIT
+  install -o dartsboard -g dartsboard -m 600 "$2" "$NEW"
+  runuser -u dartsboard -- /usr/bin/python3 -I -c '
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+try:
+    ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    print("Sicherung:", *("%d %s," % (con.execute("SELECT count(*) FROM " + t).fetchone()[0], n) for t, n in (("users", "Zugänge"), ("players", "Spieler"), ("games", "Spiele"))))
+except sqlite3.Error:
+    ok = False
+sys.exit(0 if ok else "Das ist keine gültige Sicherung von Dartsboard. Es wurde nichts geändert.")' "$NEW"
+  systemctl stop dartsboard
+  if [ -f "$DB" ]; then
+    OLD="$DB.vor-$(date +%Y%m%d-%H%M%S)"
+    # Reste aus dem Schreibprotokoll gehören noch zur alten Datenbank
+    runuser -u dartsboard -- /usr/bin/python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA wal_checkpoint(TRUNCATE)")' "$DB"
+    mv "$DB" "$OLD"
+    echo "Bisheriger Stand aufgehoben: $OLD"
+  fi
+  rm -f "$DB-wal" "$DB-shm"
+  mv "$NEW" "$DB"
+  systemctl start dartsboard
+  echo "Zurückgespielt. Alle müssen sich neu anmelden."
+  exit 0
+fi
 exec runuser -u dartsboard -- /usr/bin/python3 -I /opt/dartsboard/server.py "$@"

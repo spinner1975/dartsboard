@@ -50,8 +50,9 @@ async function api(method, path, data) {
   let res;
   try {
     res = await fetch('/api/' + path, { method, headers: method === 'GET' ? {} : { 'X-Darts': '1', 'Content-Type': 'application/json' },
-      body: method === 'GET' ? undefined : JSON.stringify(data || {}) });
+      body: method === 'GET' ? undefined : data instanceof Blob ? data : JSON.stringify(data || {}) });
   } catch { throw new Failure('Keine Verbindung zum Server.', 0); }
+  if (res.ok && res.headers.get('Content-Type') === 'application/octet-stream') return res.blob();
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && user) { user = null; route(); }
@@ -1181,8 +1182,11 @@ function exportCsv(games) {
     if (t.sum !== undefined) rows.push([...base, '1 bis 3', 'Summe', t.sum, ...end]);
     t.darts.forEach((d, j) => rows.push([...base, j + 1, Board.speak(d.e), d.s, ...end]));
   });
-  const url = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-  h('a', { href: url, download: `darts-${new Date().toISOString().slice(0, 10)}.csv` }).click();
+  saveFile(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'darts', 'csv');
+}
+function saveFile(blob, name, ending) {
+  const url = URL.createObjectURL(blob);
+  h('a', { href: url, download: `${name}-${new Date().toLocaleDateString('sv-SE')}.${ending}` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
@@ -1311,6 +1315,59 @@ function screenSection(data, load) {
       button('Abschalten', () => confirmDialog('Bildschirm-Link abschalten?', 'Der Bildschirm zeigt dann keine Spiele mehr.', 'Abschalten', async () => { await api('DELETE', 'admin/screen-key'); await load(); }), 'danger')]
       : button('Bildschirm-Link einschalten', attempt(renew), 'primary')));
 }
+const bytes = n => (n >= 1e9 ? `${(n / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : n >= 1e6 ? `${(n / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB` : `${Math.ceil(n / 1000)} KB`);
+/** Sicherung auswählen, prüfen lassen, gegenüberstellen und erst dann ersetzen. */
+function restoreBackup() {
+  const el = dialog('Sicherung zurückspielen', h('p', {}, 'Wähle eine Datei, die du hier heruntergeladen hast. Zuerst wird sie nur geprüft.'),
+    form([h('input', { type: 'text', value: user.username, autocomplete: 'username', hidden: true }), field('Datei', { name: 'file', type: 'file', accept: '.db', required: true }),
+      field('Dein Passwort', { name: 'current', type: 'password', autocomplete: 'current-password', required: true })], 'Prüfen', async ({ file, current }) => {
+      const send = replace => api('POST', 'admin/restore', new Blob([JSON.stringify({ current, replace }) + '\n', file]));
+      const { file: then, now } = await send(false);
+      el.close();
+      const line = (label, key) => h('tr', {}, h('th', { scope: 'row' }, label), h('td', {}, now[key]), h('td', {}, then[key]));
+      const day = sec => (sec ? dateOf(sec) : '–');
+      const sure = dialog('Alles ersetzen?', h('table', { class: 'compare' },
+        h('thead', {}, h('tr', {}, h('td'), h('th', { scope: 'col' }, 'Jetzt'), h('th', { scope: 'col' }, 'Sicherung'))),
+        h('tbody', {}, line('Zugänge', 'users'), line('Spieler', 'players'), line('Spiele', 'games'),
+          h('tr', {}, h('th', { scope: 'row' }, 'Letztes Spiel'), h('td', {}, day(now.last)), h('td', {}, day(then.last))))),
+      h('p', {}, 'Der jetzige Stand wird durch die Sicherung ersetzt, auch Zugänge und Passwörter. Eine Kopie davon bleibt auf dem Gerät liegen. Danach melden sich alle neu an, mit dem Passwort aus der Sicherung.'),
+      form([], 'Ersetzen', async () => {
+        await send(true);
+        sure.close();
+        user = null;
+        go('#');
+        route();
+        toast('Sicherung zurückgespielt');
+      }), button('Abbrechen', () => sure.close(), 'wide'));
+    }));
+}
+/** Zustand des Rechners, auf dem das Dartsboard läuft, und Sicherung der Datenbank. */
+function deviceSection() {
+  const body = h('div', { class: 'stack' }, loading());
+  const load = async () => {
+    let d;
+    try { d = await api('GET', 'admin/device'); } catch (e) { body.replaceChildren(h('p', { class: 'error' }, e.message)); return; }
+    const warnings = [d.disk_free < d.disk_total * 0.1 && 'Der Speicher ist fast voll.', d.temperature >= 80 && 'Der Prozessor ist sehr heiß. Bitte für Kühlung sorgen.'].filter(Boolean);
+    body.replaceChildren(...warnings.map(w => h('p', { class: 'error' }, w)), facts([
+      ['Gerät', d.model || d.host], d.address && ['Adresse im Netz', `${d.address}:${d.port}`], d.temperature !== null && ['Temperatur', `${d.temperature} °C`],
+      ['Freier Speicher', `${bytes(d.disk_free)} von ${bytes(d.disk_total)}`], d.memory_total && ['Freier Arbeitsspeicher', `${bytes(d.memory_free)} von ${bytes(d.memory_total)}`],
+      d.started && ['Gestartet', dateOf(d.started)], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
+      ['Letzte Sicherung', d.last_backup ? dateOf(d.last_backup) : 'Noch keine'],
+    ].filter(Boolean)), h('div', { class: 'actions left' }, button('Sicherung herunterladen', ask, 'primary'), d.restore ? button('Sicherung zurückspielen', restoreBackup) : '', button('Aktualisieren', attempt(load))),
+      d.restore ? '' : h('p', { class: 'quiet' }, 'Zurückspielen geht auf diesem Gerät nur in der Konsole: dartsboard-admin restore DATEI'));
+  };
+  const ask = () => {
+    const el = dialog('Sicherung herunterladen', h('p', {}, 'Die Datei enthält alle Spieler, Zugänge und Spiele. Bewahre sie so auf, dass kein Fremder sie bekommt, am besten nicht auf demselben Gerät.'),
+      form([h('input', { type: 'text', value: user.username, autocomplete: 'username', hidden: true }), field('Dein Passwort', { name: 'current', type: 'password', autocomplete: 'current-password', required: true })], 'Herunterladen', async d => {
+        saveFile(await api('POST', 'admin/backup', d), 'dartsboard-sicherung', 'db');
+        el.close();
+        toast('Sicherung erstellt');
+        await load();
+      }));
+  };
+  load();
+  return h('section', {}, h('h2', {}, 'Gerät'), body);
+}
 function requestSection(data, load) {
   const link = data.request_link;
   const key = (label, method, cls = '') => button(label, attempt(async () => { await api(method, 'admin/request-key'); await load(); }), cls);
@@ -1371,6 +1428,7 @@ async function viewAdmin() {
   if (!user.inviter) { go('#konto'); return; }
   const admin = h('div', { class: 'admin' }, loading());
   page('#verwaltung', 'Verwaltung', admin);
+  const device = user.admin && deviceSection();
   const load = attempt(async () => {
     const data = await api('GET', 'admin');
     let who = '', role = 'user';
@@ -1412,7 +1470,8 @@ async function viewAdmin() {
       }, 'small'))))),
     !user.admin ? '' : h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
     !user.admin ? '' : h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
-      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })));
+      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })),
+    !user.admin ? '' : device);
   });
   load();
 }
