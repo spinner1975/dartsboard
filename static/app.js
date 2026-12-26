@@ -170,11 +170,31 @@ function gate(title, ...body) {
   root.setAttribute('aria-hidden', 'true');
   app.replaceChildren(h('div', { class: 'gate-board' }, root), h('main', {}, h('p', { class: 'brand' }, clubLogo(), 'Dartsboard'), h('h1', {}, title), ...body));
 }
+/** Nach dem Anmelden, wenn das Passwort den heutigen Regeln nicht mehr genügt. Lässt sich verschieben. */
+function renewPassword(current) {
+  const el = dialog('Bitte neues Passwort setzen', h('p', {}, 'Dein Passwort ist kürzer als 12 Zeichen oder leicht zu erraten. Mit einem neuen ist dein Zugang besser geschützt.'),
+    form([h('input', { type: 'text', value: user.username, autocomplete: 'username', hidden: true }),
+      field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12, required: true }, PASSWORD_HINT)], 'Passwort speichern', async ({ password }) => {
+      const p = ownDetails();
+      await api('POST', 'account', { name: p.first, last: p.last, club: p.club, nick: p.nick, home: p.home, username: user.username, current, password });
+      el.close();
+      toast('Neues Passwort gespeichert');
+    }), button('Später', () => el.close(), 'wide'));
+}
+/** Eigene Angaben zum Spieler. Wer nur zuschaut, hat keinen, dann zählt der Name des Zugangs. */
+function ownDetails() {
+  const words = user.name.split(' '), last = words.length > 1 ? words.pop() : '';
+  return players.find(p => p.id === user.player) || { first: words.join(' '), last };
+}
 function viewLogin() {
   gate('Anmelden', form([
     field('Benutzername', { name: 'username', autocomplete: 'username', autocapitalize: 'none', required: true }),
     field('Passwort', { name: 'password', type: 'password', autocomplete: 'current-password', required: true }),
-  ], 'Anmelden', async d => { await api('POST', 'login', d); await start(); }),
+  ], 'Anmelden', async d => {
+    const { renew } = await api('POST', 'login', d);
+    await start();
+    if (renew && user) renewPassword(d.password);
+  }),
   h('p', { class: 'quiet' }, 'Noch keinen Zugang? Dafür brauchst du einen Einladungslink oder den ausgehängten QR-Code.'));
 }
 async function viewInvite(token) {
@@ -1332,10 +1352,9 @@ function rolePicker(role, onchange) {
   return h('div', { class: 'stack' }, select('Rolle', user.admin ? ROLES : ROLES.slice(0, 2), role, v => { explain(v); onchange(v); }), hint);
 }
 async function viewAccount() {
-  const own = players.find(p => p.id === user.player), words = user.name.split(' '), last = words.length > 1 ? words.pop() : '';
-  const fields = personFields(own || { first: words.join(' '), last }, true);
+  const fields = personFields(ownDetails(), true);
   page('#konto', 'Dein Zugang', h('section', { class: 'narrow' }, form([
-    own ? fields : fields[0],
+    user.player ? fields : fields[0],
     field('Benutzername', { name: 'username', value: user.username, required: true, autocomplete: 'username', autocapitalize: 'none' }),
     field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12 }, `Leer lassen, wenn es bleiben soll. ${PASSWORD_HINT}`),
     field('Bisheriges Passwort', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
@@ -1375,7 +1394,7 @@ async function viewAdmin() {
     requestSection(data, load),
     user.host ? watchSection(data, load) : '',
     user.admin ? screenSection(data, load) : '',
-    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', '))),
+    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet')),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
         let next = u.role;

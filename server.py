@@ -52,7 +52,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   password TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
-  created INTEGER NOT NULL, inviter INTEGER NOT NULL DEFAULT 0);
+  created INTEGER NOT NULL, inviter INTEGER NOT NULL DEFAULT 0, last_login INTEGER);
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires INTEGER NOT NULL);
@@ -144,6 +144,9 @@ def init_db():
     for table in ("players", "requests"):  # eigener Verein: zeigt das Vereinslogo der Seite
         if "home" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
             con.execute(f"ALTER TABLE {table} ADD COLUMN home INTEGER NOT NULL DEFAULT 0")
+    if "last_login" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # aus den noch gültigen Anmeldungen ableiten
+        con.execute("ALTER TABLE users ADD COLUMN last_login INTEGER")
+        con.execute("UPDATE users SET last_login = (SELECT max(expires) - ? FROM sessions WHERE user_id = users.id)", (SESSION_DAYS * 86400,))
     con.execute("CREATE INDEX IF NOT EXISTS games_tournament ON games(tournament)")
     con.commit()
     con.close()
@@ -268,6 +271,11 @@ def new_password(data, *personal):
     if easy_to_guess(value, personal):
         raise ApiError(400, "Dieses Passwort ist leicht zu erraten. Gut sind mehrere zufällige Wörter hintereinander.")
     return value
+
+
+def outdated(password, personal):
+    """Stammt aus der Zeit vor den heutigen Regeln. Geht nur beim Anmelden, gespeichert ist das Passwort nicht."""
+    return len(password) < MIN_PASSWORD or easy_to_guess(password, personal)
 
 
 def own_words(data):
@@ -557,8 +565,9 @@ def api_login(r):
     attempts.clear_user(name)
     with database(write=True) as con:
         r.start_session(con, user["id"])
+        own = con.execute("SELECT name, club, nick FROM players WHERE user_id = ?", (user["id"],)).fetchone()
     audit(r, "login_erfolgreich", ziel=username)
-    return {}
+    return {"renew": outdated(password, [user["username"], user["name"], *(own or ())])}
 
 
 def api_logout(r):
@@ -1316,7 +1325,7 @@ def api_tournament_delete(r):
 def api_admin(r):
     """Zugänge sieht nur der Admin, offene Einladungen jeder, der einladen darf."""
     with database() as con:
-        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "own": u["id"] == r.user["id"]}
+        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "last_login": u["last_login"], "own": u["id"] == r.user["id"]}
                  for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
         invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
                     "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
@@ -1547,6 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
         con.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
         con.execute("INSERT INTO sessions VALUES(?,?,?)",
                     (token_hash(token), user_id, int(time.time()) + SESSION_DAYS * 86400))
+        con.execute("UPDATE users SET last_login = ? WHERE id = ?", (int(time.time()), user_id))
         self.set_cookie(token, SESSION_DAYS * 86400)
 
     def load_user(self):

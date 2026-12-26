@@ -482,7 +482,22 @@ def run(env):
     join = lambda pw, **more: call("POST", "invite/accept", {"token": token(fresh), "username": "nora", "name": "Nora", "password": pw, **more})[0]
     expect("Zu kurz, zu einfach, Vereinsname", [join("Kuchen Tor7"), join("Passwort1234"), join("Musterstadt12", club="DC Musterstadt")], [400] * 3)
     expect("Einladung gilt nach abgelehntem Passwort weiter", join("Kuchen Regen Tor 7"), 200)
-    nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
+    before = time.time()
+    status, answer, nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})
+    expect("Gutes Passwort: kein Hinweis", (status, answer), (200, {"renew": False}))
+    seen_at = next(u["last_login"] for u in call("GET", "admin", cookie=admin)[1]["users"] if u["username"] == "nora")
+    expect("Letzte Anmeldung gemerkt", 0 <= seen_at - int(before) <= 5, True)
+    from server import hash_password, outdated
+    expect("Alte Passwörter erkannt", [outdated(p, who) for p in ("kurz-xK9#v", "Passwort1234", "AnnaBeispiel1", "Tasse Wolke Fahrrad Nebel")], [True, True, True, False])
+    def store_password(password):
+        con = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db"))
+        con.execute("UPDATE users SET password = ? WHERE username = 'nora'", (hash_password(password),))
+        con.commit()
+        con.close()
+    store_password("altes-xK9#")
+    expect("Altes Passwort: Anmeldung geht, mit Hinweis", call("POST", "login", {"username": "nora", "password": "altes-xK9#"})[:2], (200, {"renew": True}))
+    expect("Falsches Passwort: kein Hinweis", "renew" in call("POST", "login", {"username": "nora", "password": "falsch"})[1], False)
+    store_password("Kuchen Regen Tor 7")
     change = lambda pw: call("POST", "account", {"name": "Nora", "username": "nora", "current": "Kuchen Regen Tor 7", "password": pw}, nora)[0]
     expect("Passwort ändern", [change("Sommer2026!!"), change("Lampe Teich Brot 4")], [400, 200])
     nora_id = call("GET", "state", cookie=nora)[1]["user"]["id"]
