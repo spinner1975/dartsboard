@@ -58,3 +58,7 @@ Sicherung: `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.
 
     python3 test_api.py          # Server
     node --test test_engine.js test_tournament.js   # Spielregeln und Turnierplan
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).
