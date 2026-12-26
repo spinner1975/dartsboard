@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -201,6 +202,112 @@ def run(env):
                           ("Training", {"mode": "clock"}), ("Startwert", {"config": {"start": 1}}), ("ohne Einstellungen", {"config": None})):
         expect(f"Turnier geprüft: {label}", call("POST", "tournaments", {**cup, **change}, anna)[0], 400)
     cup_id = call("POST", "tournaments", cup, anna)[1]["id"]
+    # Zuschauer-Link: ohne Anmeldung, nur ansehen
+    look = lambda key, **more: call("POST", "watch", {"token": key, **more})
+    expect("Zuschauen anfangs abgeschaltet", [look(k)[0] for k in ("", "x", None)], [404] * 3)
+    expect("Zuschauer-Link nur durch Admin", [call(m, "admin/watch-key", {} if m == "POST" else None, who)[0] for m in ("POST", "DELETE") for who in (anna, None)], [403, 401, 403, 401])
+    expect("Gültigkeit geprüft", [call("POST", "admin/watch-key", {"days": d}, admin)[0] for d in (2, -1, "7", True, None)], [400] * 5)
+    expect("Dauer ändern nur bei gültigem Link", call("PUT", "admin/watch-key", {"days": 7}, admin)[0], 409)
+    call("POST", "admin/watch-key", {}, admin)
+    link = lambda: call("GET", "admin", cookie=admin)[1]["watch_link"]["path"].split("zuschauen=")[1]
+    first_key = link()
+    twins = [call("POST", "players", {"name": "Tom", "last": last, "nick": nick, "club": "Geheimclub"}, admin)[1]["id"] for last, nick in (("Adler", ""), ("Brandt", ""), ("Geheimname", "Blitz"))]
+    seen = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": twins}}, admin)[1]["id"]
+    status, view, _ = look(first_key)
+    shown = [g for g in view["games"] if g["id"] == seen]
+    expect("Zuschauer sieht das laufende Spiel", (status, len(shown), shown[0]["events"]), (200, 1, []))
+    expect("Zuschauer sieht das Turnier", [t["id"] for t in view["tournaments"]], [cup_id])
+    expect("Nur Spitzname, Vorname, Anfangsbuchstabe", [view["names"][str(p)] for p in twins], ["Tom A.", "Tom B.", "Blitz"])
+    expect("Nichts Internes für Zuschauer", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine", "password") if w in json.dumps(view)], sorted(view)),
+           ([], ["games", "names", "tournaments", "version"]))
+    expect("Unverändert kurz beantwortet", look(first_key, version=view["version"])[1], {"same": True})
+    save = lambda rev, status: call("PUT", f"games/{seen}", {"rev": rev, "events": ["T20"], "status": status, "result": {}}, admin)
+    ids = lambda: [g["id"] for g in look(link())[1]["games"]]
+    save(1, "done")
+    expect("Beendetes Spiel bleibt kurz stehen", seen in ids(), True)
+    again = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": twins[:2]}}, admin)[1]["id"]
+    expect("Nächstes Spiel löst es ab", (seen in ids(), again in ids()), (False, True))
+    expect("Zuschauer kommt an nichts anderes", [call(m, p, d)[0] for m, p, d in (("GET", f"games/{again}", None), ("PUT", f"games/{again}", {"token": first_key}), ("GET", "stats", None), ("GET", "tournaments", None))], [401] * 4)
+    left = lambda: round((call("GET", "admin", cookie=admin)[1]["watch_link"]["until"] - time.time()) / 86400, 2)
+    expect("Gilt ohne Angabe einen Tag", left(), 1)
+    call("PUT", "admin/watch-key", {"days": 7}, admin)
+    expect("Verlängert, Link bleibt", (left(), link() == first_key), (7, True))
+    def expire(until):
+        con = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db"))
+        con.execute("UPDATE settings SET value = ? WHERE key = 'zuschauer_bis'", (str(int(until)),))
+        con.commit()
+        con.close()
+    expire(time.time() - 1)
+    expect("Abgelaufen", (look(first_key)[0], call("GET", "admin", cookie=admin)[1]["watch_link"], call("PUT", "admin/watch-key", {"days": 7}, admin)[0]), (404, None, 409))
+    call("POST", "admin/watch-key", {"days": 0}, admin)
+    expect("Admin gibt unbegrenzt frei", (call("GET", "admin", cookie=admin)[1]["watch_link"]["until"], look(link())[0]), (0, 200))
+    # Bildschirm im Vereinsheim: eigener dauerhafter Link, nur vom Admin
+    beamer = lambda key, **more: call("POST", "watch", {"token": key, "screen": True, **more})
+    expect("Bildschirm-Link anfangs aus", (beamer("x")[0], beamer(None)[0], call("POST", "watch", {"screen": True}, admin)[0]), (404, 404, 404))
+    call("POST", "admin/screen-key", {}, admin)
+    wall = lambda: call("GET", "admin", cookie=admin)[1]["screen_link"]["path"].split("bildschirm=")[1]
+    first_wall = wall()
+    status, view, _ = beamer(first_wall)
+    last = [g for g in view["recent"] if g["id"] == seen]
+    expect("Bildschirm zeigt auch letzte Ergebnisse", (status, len(last), len(view["recent"]) <= 6, bool(view["app"])), (200, 1, True, True))
+    expect("Bildschirm zeigt nur Kurznamen", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine") if w in json.dumps(view)], view["names"][str(twins[2])]), ([], "Blitz"))
+    expect("Bildschirm unverändert kurz beantwortet", beamer(first_wall, version=view["version"])[1], {"same": True})
+    call("POST", "admin/watch-key", {}, admin)
+    expect("Links sind nicht vertauschbar", (look(first_wall)[0], beamer(link())[0]), (404, 404))
+    expect("Zuschauer-Link ohne letzte Ergebnisse", "recent" in look(link())[1], False)
+    call("DELETE", "admin/watch-key", cookie=admin)
+    expect("Bildschirm unabhängig vom Zuschauer-Link", beamer(first_wall)[0], 200)
+    call("POST", "admin/screen-key", {}, admin)
+    expect("Neuer Bildschirm-Link sperrt den alten", (beamer(first_wall)[0], beamer(wall())[0]), (404, 200))
+    first_wall = wall()
+    call("POST", "admin/watch-key", {}, admin)
+    expect("Neuer Link sperrt den alten", (look(first_key)[0], look(link())[0]), (404, 200))
+    last_key = link()
+    call("DELETE", "admin/watch-key", cookie=admin)
+    expect("Abgeschaltet", (look(last_key)[0], call("GET", "admin", cookie=admin)[1]["watch_link"]), (404, None))
+    # Rolle Zuschauer: angemeldet, aber nur ansehen
+    made = call("POST", "admin/invites", {"name": "Zoe", "last": "Zusch", "role": "viewer"}, admin)[1]
+    expect("Einladung sagt, dass es nur ums Zuschauen geht", call("POST", "invite/check", {"token": token(made["path"])})[1]["viewer"], True)
+    zoe = accept(token(made["path"]), "zoe", "Zoe Zusch")[2]
+    state = call("GET", "state", cookie=zoe)[1]
+    expect("Zuschauer ist kein Spieler", (state["user"]["viewer"], state["user"]["inviter"], state["user"]["host"], state["user"]["player"], [p for p in state["players"] if p["name"] == "Zoe Zusch" or p["mine"]]), (True, False, False, None, []))
+    expect("Zuschauer sieht alles an", [call(*w, cookie=zoe)[0] for w in (("GET", "games"), ("GET", f"games/{again}"), ("GET", "stats"), ("GET", "tournaments"), ("GET", f"tournaments/{cup_id}"), ("POST", "watch", {}))], [200] * 6)
+    expect("Zuschauen ohne Link nur angemeldet", call("POST", "watch", {})[0], 404)
+    x = {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": twins}}
+    expect("Zuschauer ändert nichts", [call(m, p, d, zoe)[0] for m, p, d in (
+        ("POST", "players", {"name": "Neu"}), ("PUT", f"players/{twins[0]}", {"name": "Neu"}), ("DELETE", f"players/{twins[0]}", None),
+        ("PUT", f"players/{twins[0]}/photo", {}), ("DELETE", f"players/{twins[0]}/logo", None), ("POST", "games", x),
+        ("PUT", f"games/{again}", {"rev": 1, "events": ["T20"], "status": "open", "result": {}}), ("DELETE", f"games/{again}", None),
+        ("POST", "tournaments", cup), ("PUT", f"tournaments/{cup_id}/walkover", {}), ("PUT", f"tournaments/{cup_id}/boards", {"boards": 2}), ("DELETE", f"tournaments/{cup_id}", None),
+        ("GET", "admin", None), ("POST", "admin/invites", {"name": "Q"}), ("POST", "admin/watch-key", {}), ("DELETE", "admin/watch-key", None), ("POST", "admin/request-key", {}), ("POST", "admin/screen-key", {}))], [403] * 18)
+    uid_of = lambda name: next(u["id"] for u in call("GET", "admin", cookie=admin)[1]["users"] if u["username"] == name)
+    call("PUT", f"admin/users/{uid_of('zoe')}", {"role": "user"}, admin)
+    state = call("GET", "state", cookie=zoe)[1]
+    expect("Wird Benutzer und damit Spieler", (state["user"]["viewer"], [(p["name"], p["last"], p["mine"]) for p in state["players"] if p["id"] == state["user"]["player"]]), (False, [("Zoe Zusch", "Zusch", True)]))
+    own = call("POST", "games", x, zoe)[1]["id"]
+    call("PUT", f"admin/users/{uid_of('zoe')}", {"role": "viewer"}, admin)
+    expect("Wieder Zuschauer: Spieler bleibt, eigenes Spiel ist zu", (call("GET", "state", cookie=zoe)[1]["user"]["player"] is None, call("GET", f"games/{own}", cookie=zoe)[1]["mine"], call("DELETE", f"games/{own}", cookie=zoe)[0]), (False, False, 403))
+    # Rolle "host": einladen und Zuschauer-Link
+    hugo = accept(token(call("POST", "admin/invites", {"name": "Hugo", "role": "host"}, admin)[1]["path"]), "hugo", "Hugo")[2]
+    expect("Host schaltet, verlängert und beendet den Link", [call(m, "admin/watch-key", {"days": 7}, hugo)[0] for m in ("POST", "PUT", "DELETE", "POST")], [200] * 4)
+    expect("Host höchstens eine Woche", [call(m, "admin/watch-key", {"days": d}, hugo)[0] for m in ("POST", "PUT") for d in (1, 7, 30, 0)], [200, 200, 403, 403] * 2)
+    view = call("GET", "admin", cookie=hugo)[1]
+    expect("Host sieht den Link, aber keine Zugänge", (bool(view["watch_link"]), view["users"]), (True, []))
+    expect("Bildschirm-Link nur für Admins", (view["screen_link"], [call(m, "admin/screen-key", {}, hugo)[0] for m in ("POST", "DELETE")]), (None, [403, 403]))
+    call("DELETE", "admin/screen-key", cookie=admin)
+    expect("Bildschirm-Link abgeschaltet", (beamer(first_wall)[0], call("GET", "admin", cookie=admin)[1]["screen_link"]), (404, None))
+    expect("Host lädt Zuschauer und Benutzer ein, mehr nicht", [call("POST", "admin/invites", {"name": f"H {role}", "role": role}, hugo)[0] for role in ("viewer", "user", "inviter", "host", "admin")], [200, 200, 403, 403, 403])
+    expect("Host verwaltet sonst nichts", [call("POST", "admin/request-key", {}, hugo)[0], call("PUT", f"admin/users/{uid_of('zoe')}", {"role": "user"}, hugo)[0]], [403, 403])
+    call("PUT", f"admin/users/{uid_of('hugo')}", {"role": "inviter"}, admin)
+    expect("Nur einladen: Link nicht sichtbar, nicht änderbar", (call("GET", "admin", cookie=hugo)[1]["watch_link"], call("DELETE", "admin/watch-key", cookie=hugo)[0]), (None, 403))
+    expect("Herabgestuft verfallen die Einladungen", [i for i in call("GET", "admin", cookie=admin)[1]["invites"] if i["name"].startswith("H ")], [])
+    call("DELETE", "admin/watch-key", cookie=admin)
+    for one in (seen, again, own):
+        call("DELETE", f"games/{one}", cookie=admin)
+    for name in ("zoe", "hugo"):
+        call("DELETE", f"admin/users/{uid_of(name)}", cookie=admin)
+    for one in twins:
+        call("DELETE", f"players/{one}", cookie=admin)
     leg = {"mode": "x01", "config": {**cup["config"], "players": [neu, gast]}, "tournament": cup_id, "match": "k0-1"}
     first = call("POST", "games", leg, admin)[1]["id"]
     expect("Zweites Gerät landet im selben Spiel", call("POST", "games", {**leg, "config": {**cup["config"], "players": [gast, neu]}}, anna)[1]["id"], first)

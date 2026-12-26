@@ -17,6 +17,8 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Zugang nur über Einladungslinks, die ein Admin erstellt oder wem er das Einladen erlaubt. Wahlweise per QR-Code zum Aushängen: Damit fragt man
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
+- Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
+- Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 
 ## Bilder
@@ -40,11 +42,13 @@ Turnier auf zwei Scheiben:
 
 | Rolle | darf |
 |---|---|
+| Zuschauer | laufende Spiele, Turniere, Verlauf und Statistik ansehen, sonst nichts |
 | Benutzer | spielen, Spieler anlegen, Statistik ansehen |
-| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer |
+| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer oder Zuschauer |
+| Benutzer, darf einladen und Zuschauer-Link | zusätzlich den Zuschauer-Link einschalten (höchstens eine Woche), erneuern und abschalten |
 | Admin | alles, auch Zugänge, Rollen und QR-Code verwalten |
 
-Alle dürfen an laufenden Spielen mitschreiben. Beendete Spiele ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
+Alle außer Zuschauern dürfen an laufenden Spielen mitschreiben. Beendete Spiele ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
 nur, wer das Spiel oder Turnier angelegt hat, und jeder Admin. Offene Einladungen erneuert oder zieht zurück, wer sie erstellt hat, oder ein Admin.
 Wird jemand gesperrt, gelöscht oder herabgestuft, verfallen die Links, die er erzeugt hat.
 

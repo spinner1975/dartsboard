@@ -151,7 +151,7 @@ function page(current, title, ...body) {
   app.className = '';
   app.replaceChildren(
     h('header', { class: 'top' }, brand(),
-      h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, text))),
+      h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, href === '#' && user.viewer ? 'Live' : text))),
       h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
         user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
@@ -190,8 +190,9 @@ async function viewInvite(token) {
     gate('Neues Passwort', h('p', {}, `Für den Benutzernamen ${info.username}.`), form([password], 'Passwort speichern', done));
     return;
   }
-  gate('Willkommen', h('p', {}, 'Lege deinen Zugang an. Unter deinem Namen erscheinst du in den Spielen.'), form([
-    personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick, home: info.home }, true),
+  const fields = personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick, home: info.home }, true);
+  gate('Willkommen', h('p', {}, info.viewer ? 'Lege deinen Zugang an. Damit siehst du bei Spielen und Turnieren zu.' : 'Lege deinen Zugang an. Unter deinem Namen erscheinst du in den Spielen.'), form([
+    info.viewer ? fields[0] : fields,
     field('Benutzername', { name: 'username', minlength: 3, maxlength: 40, autocomplete: 'username', autocapitalize: 'none', required: true }, 'Zum Anmelden, ohne Leerzeichen'),
     password,
   ], 'Zugang anlegen', done));
@@ -879,7 +880,7 @@ async function viewReport(id) {
   const rows = all.length ? Stats.facts(g.mode, own(all[0])).map((r, i) => r[0]).filter(k => !k.startsWith('Schnellste')) : [];
   page('#verlauf', head, h('p', { class: 'quiet' }, `${gameTitle(g)} vom ${dateOf(g.started)}`),
     h('div', { class: 'actions left' },
-      (g.status === 'open' || g.status === 'aborted' && g.mine) && button('Weiterspielen', attempt(async () => {
+      (g.status === 'open' || g.status === 'aborted' && g.mine) && button(user.viewer ? 'Zuschauen' : 'Weiterspielen', attempt(async () => {
         if (g.status === 'aborted') await api('PUT', 'games/' + id, { rev: g.rev, events: g.events, status: 'open', result: game.result() });
         go('#spiel/' + id);
       }), 'primary'),
@@ -910,7 +911,7 @@ async function viewHistory() {
       before = g.id;
     }
     more.hidden = !res.more;
-    if (!list.children.length) list.replaceWith(h('div', { class: 'blank' }, h('p', {}, 'Hier stehen alle beendeten Spiele. Noch gibt es keins.'), button('Neues Spiel', () => go('#'), 'primary')));
+    if (!list.children.length) list.replaceWith(h('div', { class: 'blank' }, h('p', {}, 'Hier stehen alle beendeten Spiele. Noch gibt es keins.'), !user.viewer && button('Neues Spiel', () => go('#'), 'primary')));
   }
   await attempt(load)();
 }
@@ -938,11 +939,11 @@ async function startMatch(t, m, board = m.board) {
 
 async function viewTournaments() {
   const body = h('div', { class: 'running' }, loading());
-  page('#turniere', 'Turniere', h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
+  page('#turniere', 'Turniere', !user.viewer && h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
   await attempt(async () => {
     const { tournaments } = await api('GET', 'tournaments');
     body.replaceChildren(...(tournaments.length ? tournaments.map(t => tournamentCard([t, Tournament.plan(t)]))
-      : [h('p', { class: 'quiet' }, 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
+      : [h('p', { class: 'quiet' }, user.viewer ? 'Noch kein Turnier.' : 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
   })();
 }
 
@@ -995,6 +996,22 @@ function viewTournamentSetup() {
     }, 'small')), note, crew.el)), h('div', { class: 'sticky' }, button('Turnier starten', begin, 'primary wide')));
 }
 
+const cupText = t => `${KINDS[t.kind]}${t.doubles ? ' im Doppel' : ''}, ${gameKind(t)}, ${legsText(t.legs)}${t.boards > 1 ? `, ${t.boards} Scheiben` : ''}`;
+const champion = (t, p) => p.winners.length > 0 && h('div', { class: 'champion' }, h('strong', {}, winnerText(t, p)), t.kind === 'ko' && h('span', {}, p.places.slice(1).map(([n, x]) => `${n}. ${cupName(t, x)}`).join(', ')));
+const matchClass = m => 'match' + (m.open && !m.winner ? ' live' : '');
+function matchSides(t, m) {
+  return [t.boards > 1 && m.board && m.open && h('span', { class: 'at' }, `Scheibe ${m.board}`), ...[m.a, m.b].map((p, i) =>
+    h('span', { class: 'side' + (m.winner && m.winner === p ? ' won' : '') }, h('span', {}, p ? cupName(t, p) : m.bye ? 'Freilos' : 'Noch offen'),
+      h('b', {}, m.bye || !p || !m.a || !m.b ? '' : m.walkover ? (m.winner === p ? 'kampflos' : '') : m.legs[i])))];
+}
+/** Tabelle und Plan eines Turniers, "card" zeichnet eine Paarung. */
+function planSections(t, p, card) {
+  return [p.table && h('section', {}, h('h2', {}, 'Tabelle'), table(['Platz', t.doubles ? 'Team' : 'Spieler', 'Spiele', 'Siege', 'Legs'], p.table.map(r => [r.place, cupName(t, r.id), r.played, r.wins, `${r.plus}:${r.minus}`]), 'standings')),
+    h('section', {}, h('h2', {}, t.kind === 'ko' ? 'Turnierbaum' : 'Alle Spiele'), t.kind === 'ko'
+      ? h('div', { class: 'bracket' + (t.doubles ? ' doubles' : ''), tabindex: 0, role: 'group', 'aria-label': 'Turnierbaum, seitlich scrollen' }, p.rounds.map((r, i) => h('div', { class: 'round' }, h('h3', {}, r.name), h('div', { class: 'ties' }, r.matches.map(card)),
+        p.third && i === p.rounds.length - 1 && h('div', { class: 'third' }, h('h3', {}, p.third.name), card(p.third)))))
+      : h('div', { class: 'rounds' + (t.doubles ? ' doubles' : '') }, p.rounds.map(r => h('div', { class: 'stack' }, h('h3', {}, r.name), r.matches.map(card)))))];
+}
 async function viewTournament(id) {
   page('#turniere', '', loading());
   let t, shown = '';
@@ -1009,16 +1026,11 @@ async function viewTournament(id) {
   const poll = setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('dialog')) load().catch(() => {}); }, 4000);
   leave = () => clearInterval(poll);
 
-  const side = (m, i) => {
-    const p = i ? m.b : m.a;
-    return h('span', { class: 'side' + (m.winner && m.winner === p ? ' won' : '') }, h('span', {}, p ? who(p) : m.bye ? 'Freilos' : 'Noch offen'),
-      h('b', {}, m.bye || !p || !m.a || !m.b ? '' : m.walkover ? (m.winner === p ? 'kampflos' : '') : m.legs[i]));
-  };
-  const matchCard = m => h('button', { type: 'button', class: 'match' + (m.open && !m.winner ? ' live' : ''), disabled: m.bye || !m.a || !m.b, onclick: () => details(m) },
-    t.boards > 1 && m.board && m.open && h('span', { class: 'at' }, `Scheibe ${m.board}`), side(m, 0), side(m, 1));
+  const matchCard = m => h('button', { type: 'button', class: matchClass(m), disabled: m.bye || !m.a || !m.b, onclick: () => details(m) }, matchSides(t, m));
   /** Starten im Einzelfenster der Paarung. Bei mehreren Scheiben wählt man eine freie aus. */
   function starter(m) {
     if (m.winner) return null;
+    if (user.viewer) return m.open && button('Zuschauen', () => go('#'), 'primary');
     if (m.open || t.boards < 2 || m.games.length && m.board) {
       return button(m.open ? 'Weiterspielen' : m.board ? `Auf Scheibe ${m.board} weiterspielen` : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary');
     }
@@ -1028,11 +1040,12 @@ async function viewTournament(id) {
     let board = free.includes(m.board) ? m.board : free[0];
     return [choice('Scheibe', free.map(n => [n, n]), board, v => { board = v; }), button('Spiel starten', attempt(() => startMatch(t, m, board)), 'primary')];
   }
+  const goOn = () => (user.viewer ? 'Zuschauen' : 'Weiterspielen');
   const versus = m => `${who(m.a)} gegen ${who(m.b)}`, stand = m => m.name + (m.legs[0] + m.legs[1] ? `, ${m.legs.join(' : ')}` : '');
   /** Je Scheibe, was dort läuft oder als Nächstes kommt. */
   const boardCard = ({ nr, match: m, busy }) => h('li', { class: busy ? 'live' : '' }, h('strong', {}, `Scheibe ${nr}`),
     h('span', {}, m ? versus(m) : 'Frei', h('small', {}, m ? stand(m) : 'Gerade ist keine Paarung bereit.')),
-    m && button(m.open ? 'Weiterspielen' : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
+    m && (m.open || !user.viewer) && button(m.open ? goOn() : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
   function changeBoards() {
     let n = t.boards;
     const el = dialog('Scheiben', h('div', { class: 'stack' }, choice('So viele Spiele laufen gleichzeitig', BOARDS, n, v => { n = v; }),
@@ -1053,17 +1066,13 @@ async function viewTournament(id) {
   }
   function draw() {
     const p = Tournament.plan(t), many = t.boards > 1, next = many ? [...p.running, ...p.ready].filter(m => !m.board) : [...p.running, ...p.ready], scroll = document.querySelector('.bracket'), left = scroll ? scroll.scrollLeft : 0, top = window.scrollY;
-    page('#turniere', t.name, h('p', { class: 'quiet' }, `${KINDS[t.kind]}${t.doubles ? ' im Doppel' : ''}, ${gameKind(t)}, ${legsText(t.legs)}${many ? `, ${t.boards} Scheiben` : ''}`),
-      p.winners.length > 0 && h('div', { class: 'champion' }, h('strong', {}, winnerText(t, p)), t.kind === 'ko' && h('span', {}, p.places.slice(1).map(([n, x]) => `${n}. ${who(x)}`).join(', '))),
+    page('#turniere', t.name, h('p', { class: 'quiet' }, `${cupText(t)}`),
+      champion(t, p),
       many && !p.done && h('section', {}, h('h2', {}, 'An den Scheiben'), h('ul', { class: 'boards' }, p.boards.map(boardCard))),
       next.length > 0 && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.slice(0, 6).map(m => h('li', {}, h('span', {}, versus(m), h('small', {}, stand(m))),
-        many ? button('Ansehen', () => details(m), 'small') : button(m.open ? 'Weiterspielen' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
+        many ? button('Ansehen', () => details(m), 'small') : (m.open || !user.viewer) && button(m.open ? goOn() : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
       next.length > 6 && h('p', { class: 'quiet' }, `Danach sind noch ${next.length - 6} weitere Spiele bereit, du findest sie im Plan.`)),
-      p.table && h('section', {}, h('h2', {}, 'Tabelle'), table(['Platz', t.doubles ? 'Team' : 'Spieler', 'Spiele', 'Siege', 'Legs'], p.table.map(r => [r.place, who(r.id), r.played, r.wins, `${r.plus}:${r.minus}`]), 'standings')),
-      h('section', {}, h('h2', {}, t.kind === 'ko' ? 'Turnierbaum' : 'Alle Spiele'), t.kind === 'ko'
-        ? h('div', { class: 'bracket' + (t.doubles ? ' doubles' : ''), tabindex: 0, role: 'group', 'aria-label': 'Turnierbaum, seitlich scrollen' }, p.rounds.map((r, i) => h('div', { class: 'round' }, h('h3', {}, r.name), h('div', { class: 'ties' }, r.matches.map(matchCard)),
-          p.third && i === p.rounds.length - 1 && h('div', { class: 'third' }, h('h3', {}, p.third.name), matchCard(p.third)))))
-        : h('div', { class: 'rounds' + (t.doubles ? ' doubles' : '') }, p.rounds.map(r => h('div', { class: 'stack' }, h('h3', {}, r.name), r.matches.map(matchCard))))),
+      planSections(t, p, matchCard),
       t.mine && h('div', { class: 'actions left' }, !p.done && button('Scheiben ändern', changeBoards), button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
     const bracket = document.querySelector('.bracket');
     if (bracket) bracket.scrollLeft = left;
@@ -1080,7 +1089,7 @@ async function viewStats() {
   try { raw = (await api('GET', 'stats')).games; } catch (e) { if (user) page('#statistik', 'Statistik', h('p', { class: 'error' }, e.message)); return; }
   if (location.hash !== '#statistik') return;
   if (!raw.length) {
-    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald der erste Dart geworfen ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), button('Neues Spiel', () => go('#'), 'primary')));
+    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald der erste Dart geworfen ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), !user.viewer && button('Neues Spiel', () => go('#'), 'primary')));
     return;
   }
   const games = raw.map(g => ({ g, game: Stats.load(g) }));
@@ -1220,7 +1229,7 @@ function viewPlayers() {
       toast('Spieler angelegt');
     }));
   };
-  page('#spieler', 'Spieler', h('div', { class: 'actions left' }, button('Neuer Spieler', create, 'primary')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.'), list);
+  page('#spieler', 'Spieler', !user.viewer && [h('div', { class: 'actions left' }, button('Neuer Spieler', create, 'primary')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.')], list);
 }
 
 // ---------- Konto und Zugänge ----------
@@ -1238,14 +1247,48 @@ function showLink(link, title, text = `Der Link gilt ${link.days} Tage und nur e
   };
   const box = h('input', { readonly: true, value: url, 'aria-label': 'Link', onfocus: () => box.select() });
   dialog(title, h('p', {}, text), qrSvg(url), box, h('div', { class: 'actions' },
-    navigator.share && button('Teilen', () => navigator.share({ title: 'Dartsboard', text: 'Zugang zum Dartsboard', url }).catch(() => {})), button('Link kopieren', copy, 'primary')));
+    navigator.share && button('Teilen', () => navigator.share({ title: 'Dartsboard', text: title, url }).catch(() => {})), button('Link kopieren', copy, 'primary')));
 }
 /** Aushang: im Druck erscheint nur diese Seite. */
-function printPoster(url) {
-  const poster = h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, 'Mitspielen? Code scannen und Zugang anfragen.'), qrSvg(url));
+function printPoster(url, text = 'Mitspielen? Code scannen und Zugang anfragen.') {
+  const poster = h('div', { class: 'poster' }, h('h1', {}, 'Dartsboard'), h('p', {}, text), qrSvg(url));
   document.body.append(poster);
   window.addEventListener('afterprint', () => poster.remove(), { once: true });
   window.print();
+}
+const WATCH_DAYS = [[1, '1 Tag'], [7, '1 Woche'], [30, '30 Tage'], [0, 'Unbegrenzt']];
+function watchSection(data, load) {
+  const link = data.watch_link;
+  let days = 1;
+  const span = () => choice('Gültig', user.admin ? WATCH_DAYS : WATCH_DAYS.slice(0, 2), days, v => { days = +v; });
+  const save = async method => { await api(method, 'admin/watch-key', { days }); await load(); };
+  const ask = (title, text, label, method) => {
+    const el = dialog(title, h('p', {}, text), span(), h('div', { class: 'actions' }, button('Abbrechen', () => el.close()), button(label, attempt(async () => { await save(method); el.close(); }), 'primary')));
+  };
+  return h('section', {}, h('h2', {}, 'Zuschauer-Link'),
+    h('p', { class: 'quiet' }, link ? 'Wer den Link hat, sieht ohne Anmeldung die laufenden Spiele und Turniere, mit Spitznamen oder Vornamen. Eintragen kann er nichts.'
+      : 'Abgeschaltet. Nach dem Einschalten bekommst du einen Link für Zuschauer. Er zeigt ohne Anmeldung die laufenden Spiele und Turniere, mit Spitznamen oder Vornamen.'),
+    link ? h('p', {}, h('strong', {}, link.until ? `Gilt bis ${dateOf(link.until)}` : 'Gilt unbegrenzt')) : span(),
+    link && h('div', { class: 'qr-left' }, qrSvg(fullUrl(link))),
+    h('div', { class: 'actions left' }, link ? [button('Ansehen', () => window.open(fullUrl(link), '_blank', 'noopener'), 'primary'),
+      button('Link anzeigen', () => showLink(link, 'Dartsboard live', link.until ? `Dieser Link gilt bis ${dateOf(link.until)}.` : 'Dieser Link gilt, bis du ihn abschaltest oder einen neuen erzeugst.')),
+      button('Aushang drucken', () => printPoster(fullUrl(link), 'Zuschauen? Code scannen und live dabei sein.')),
+      button('Gültigkeit ändern', () => ask('Gültigkeit ändern', 'Die neue Dauer zählt ab jetzt. Link und QR-Code bleiben gleich.', 'Speichern', 'PUT')),
+      button('Neuer Link', () => ask('Neuen Zuschauer-Link erzeugen?', 'Der bisherige Link und sein QR-Code gelten dann nicht mehr.', 'Neuen Link erzeugen', 'POST')),
+      button('Abschalten', () => confirmDialog('Zuschauer-Link abschalten?', 'Wer gerade zuschaut, sieht dann nichts mehr.', 'Abschalten', async () => { await api('DELETE', 'admin/watch-key'); await load(); }), 'danger')]
+      : button('Zuschauer-Link einschalten', attempt(() => save('POST')), 'primary')));
+}
+/** Dauerhafter Link für ein festes Gerät, getrennt vom Zuschauer-Link, damit der ablaufen und wechseln kann. */
+function screenSection(data, load) {
+  const link = data.screen_link, renew = async () => { await api('POST', 'admin/screen-key'); await load(); };
+  return h('section', {}, h('h2', {}, 'Bildschirm im Vereinsheim'),
+    h('p', { class: 'quiet' }, link ? 'Eingeschaltet. Der Link gilt dauerhaft und ist nur für euren Bildschirm gedacht. Für Gäste gibt es den Zuschauer-Link.'
+      : 'Abgeschaltet. Nach dem Einschalten bekommst du einen dauerhaften Link, den du einmal am Bildschirm öffnest. Er zeigt laufende Spiele und Turniere, in den Pausen Uhrzeit und letzte Ergebnisse.'),
+    h('div', { class: 'actions left' }, link ? [button('Ansehen', () => window.open(fullUrl(link), '_blank', 'noopener'), 'primary'),
+      button('Link anzeigen', () => showLink(link, 'Link für den Bildschirm', 'Öffne ihn einmal am Bildschirm, am besten im Vollbild des Browsers (Taste F11). Gib ihn nicht an Gäste weiter.')),
+      button('Neuer Link', () => confirmDialog('Neuen Bildschirm-Link erzeugen?', 'Der bisherige gilt dann nicht mehr, der Bildschirm muss einmal neu eingerichtet werden.', 'Neuen Link erzeugen', renew)),
+      button('Abschalten', () => confirmDialog('Bildschirm-Link abschalten?', 'Der Bildschirm zeigt dann keine Spiele mehr.', 'Abschalten', async () => { await api('DELETE', 'admin/screen-key'); await load(); }), 'danger')]
+      : button('Bildschirm-Link einschalten', attempt(renew), 'primary')));
 }
 function requestSection(data, load) {
   const link = data.request_link;
@@ -1265,7 +1308,7 @@ function approveDialog(q, load) {
   const free = players.filter(p => !p.account && p.mine), same = free.find(p => p.name.toLowerCase() === q.name.toLowerCase());
   let who = same ? String(same.id) : '', role = 'user';
   const el = dialog(`${q.name} freigeben`, free.length ? select('Spieler', [['', `Neuer Spieler „${q.name}“`], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], who, v => { who = v; })
-    : h('p', {}, `${q.name} kann sich danach anmelden und mitspielen.`), user.admin && rolePicker(role, v => { role = v; }),
+    : h('p', {}, `${q.name} kann sich danach anmelden.`), rolePicker(role, v => { role = v; }),
   h('div', { class: 'actions' }, button('Abbrechen', () => el.close()), button('Freigeben', attempt(async () => {
     const { name } = await api('POST', `admin/requests/${q.id}/approve`, { role, ...(who ? { player: +who } : {}) });
     ({ players } = await api('GET', 'state'));
@@ -1274,25 +1317,29 @@ function approveDialog(q, load) {
     toast(`${name} kann sich jetzt anmelden.`);
   }), 'primary')));
 }
-const ROLES = [['user', 'Benutzer', 'Spielen, Spieler anlegen und Statistik ansehen.'],
+const ROLES = [['viewer', 'Zuschauer', 'Laufende Spiele, Turniere, Verlauf und Statistik ansehen. Eintragen geht nicht, und in der Spielerliste steht er nicht.'],
+  ['user', 'Benutzer', 'Spielen, Spieler anlegen und Statistik ansehen.'],
   ['inviter', 'Benutzer, darf einladen', 'Wie Benutzer, dazu andere einladen und Zugangsanfragen freigeben.'],
+  ['host', 'Benutzer, darf einladen und Zuschauer-Link', 'Wie Benutzer, dazu einladen, Zugangsanfragen freigeben und den Zuschauer-Link für höchstens eine Woche einschalten, erneuern und abschalten.'],
   ['admin', 'Admin', 'Darf alles, auch Zugänge und Rollen verwalten.']];
 const roleName = role => ROLES.find(r => r[0] === role)[1];
-/** Rolle auswählen, mit Erklärung darunter. */
+/** Rolle auswählen, mit Erklärung darunter. Rollen mit mehr Rechten als Benutzer vergibt nur ein Admin. */
 function rolePicker(role, onchange) {
   const hint = h('p', { class: 'quiet' });
   const explain = v => { hint.textContent = ROLES.find(r => r[0] === v)[2]; };
   explain(role);
-  return h('div', { class: 'stack' }, select('Rolle', ROLES, role, v => { explain(v); onchange(v); }), hint);
+  return h('div', { class: 'stack' }, select('Rolle', user.admin ? ROLES : ROLES.slice(0, 2), role, v => { explain(v); onchange(v); }), hint);
 }
 async function viewAccount() {
+  const own = players.find(p => p.id === user.player), words = user.name.split(' '), last = words.length > 1 ? words.pop() : '';
+  const fields = personFields(own || { first: words.join(' '), last }, true);
   page('#konto', 'Dein Zugang', h('section', { class: 'narrow' }, form([
-    personFields(players.find(p => p.id === user.player) || { first: user.name }, true),
+    own ? fields : fields[0],
     field('Benutzername', { name: 'username', value: user.username, required: true, autocomplete: 'username', autocapitalize: 'none' }),
     field('Neues Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12 }, `Leer lassen, wenn es bleiben soll. ${PASSWORD_HINT}`),
     field('Bisheriges Passwort', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
   ], 'Änderungen speichern', async d => { await api('POST', 'account', d); await start(); toast('Änderungen gespeichert'); }),
-  user.player && h('div', { class: 'device' }, h('h2', {}, 'Deine Bilder'), playerPictures(user.player), h('p', { class: 'quiet' }, 'Alle Mitspieler sehen sie neben deinem Namen.')),
+  user.player && !user.viewer && h('div', { class: 'device' }, h('h2', {}, 'Deine Bilder'), playerPictures(user.player), h('p', { class: 'quiet' }, 'Alle Mitspieler sehen sie neben deinem Namen.')),
   button('Abmelden', attempt(logout), 'wide'),
   h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set),
     !installed && button('Als App installieren', attempt(installApp), 'wide'))));
@@ -1319,12 +1366,14 @@ async function viewAdmin() {
       showLink(link, `Einladung für ${link.name}`);
       load();
     }) }, free.length > 0 && select('Für wen', [['', 'Neue Person'], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], '', v => { who = v; nameField.hidden = !!v; name.required = !v; }),
-    nameField, user.admin && rolePicker(role, v => { role = v; }),
+    nameField, rolePicker(role, v => { role = v; }),
     h('button', { class: 'btn primary wide' }, 'Einladungslink erstellen')),
     data.invites.length > 0 && h('div', {}, h('h2', {}, 'Offene Einladungen'), h('ul', { class: 'people' }, data.invites.map(i => h('li', {}, h('span', {}, i.name, h('small', {}, `${roleName(i.role)}, gilt bis ${dateOf(i.expires)}`)),
       i.mine && button('Neuer Link', attempt(async () => { showLink(await api('POST', `admin/invites/${i.id}/renew`), `Einladung für ${i.name}`); load(); }), 'small'),
       i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small'))))) || '',
     requestSection(data, load),
+    user.host ? watchSection(data, load) : '',
+    user.admin ? screenSection(data, load) : '',
     !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', '))),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
@@ -1425,6 +1474,98 @@ async function updateAppIcon(version) {
 }
 const showIcon = () => { document.querySelector('link[rel=icon]').href = '/icon.svg?' + Date.now(); };
 
+// ---------- Zuschauen ----------
+
+/** Nur ansehen: alles, was gerade läuft. Mit Link ohne Anmeldung, für das Handy zu Hause oder ("screen") den Bildschirm im Vereinsheim,
+    der ohne Bedienung auskommen muss. Ohne Link die Startseite für angemeldete Zuschauer. */
+function viewWatch(token, screen = false) {
+  let alive = true, version = '', timer, lock = null, program = '', idle = false, ticker;
+  const before = players, net = h('span', { class: 'net', role: 'status' });
+  let main = h('main', {}, loading());
+  const awake = async () => { try { if (alive && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch { /* nicht überall möglich */ } };
+  const back = () => { awake(); if (document.visibilityState === 'visible') { clearTimeout(timer); load(); } };
+  leave = () => { alive = false; clearTimeout(timer); clearInterval(ticker); document.removeEventListener('visibilitychange', back); if (lock) lock.release().catch(() => {}); players = before; };
+  document.addEventListener('visibilitychange', back);
+  awake();
+  if (!token) { page('#', '', loading()); main = app.querySelector('main'); }
+  app.className = 'watch';
+  if (token) app.replaceChildren(h('header', { class: 'bar' }, clubLogo(), h('h1', {}, 'Dartsboard live'), net,
+    document.fullscreenEnabled && button('Vollbild', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}), 'small')), main);
+
+  const base = 'watch' + (screen ? ' screen' : '');
+  if (screen) {
+    app.className = base;
+    // Uhr stellen und in den Pausen alles jede Minute ein Stück verschieben, damit sich nichts einbrennt
+    const SHIFTS = ['0 0', '.7rem .5rem', '0 1rem', '-.7rem .5rem'];
+    const tick = () => {
+      const now = new Date(), clock = main.querySelector('.clock');
+      if (clock) clock.replaceChildren(h('strong', {}, now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })), h('span', {}, now.toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' })));
+      main.style.translate = idle ? SHIFTS[now.getMinutes() % SHIFTS.length] : '';
+    };
+    ticker = setInterval(tick, 2000);
+    main.addEventListener('drawn', tick);
+  }
+
+  async function load() {
+    let wait = 3000;
+    try {
+      const data = await api('POST', 'watch', token ? { token, version, screen } : { version });
+      if (!alive) return;
+      net.textContent = '';
+      if (data.app && program && data.app !== program) { location.reload(); return; } // neue Fassung auf dem Server
+      program = data.app || program;
+      if (!data.same) { version = data.version; draw(data); }
+    } catch (e) {
+      if (!alive) return;
+      if (e.status === 404 && screen) { // weiter probieren, am Bildschirm sitzt niemand
+        version = '';
+        idle = true;
+        main.replaceChildren(h('div', { class: 'champion' }, h('strong', {}, 'Kein Zugriff'), h('span', {}, e.message)));
+        clearTimeout(timer);
+        timer = setTimeout(load, 60000);
+        return;
+      }
+      if (e.status === 404 && token) { leave(); gate('Zuschauen', h('p', {}, e.message), button('Zur Anmeldung', () => go('#'))); return; }
+      net.textContent = 'Keine Verbindung';
+      wait = 10000;
+    }
+    clearTimeout(timer);
+    if (document.visibilityState === 'visible') timer = setTimeout(load, wait);
+  }
+  function gameCard(g) {
+    const game = new Darts.Game(g.mode, g.config, g.events);
+    return h('article', { class: 'live-game' }, h('h2', {}, gameTitle(g)),
+      game.over && h('div', { class: 'champion' }, h('strong', {}, game.players.size === 1 ? 'Geschafft' : outcome(g, game.winners)), h('span', {}, game.summary(game.players.get(game.winners[0])))),
+      drawScores(game));
+  }
+  function cupCard(t) {
+    const p = Tournament.plan(t), next = p.ready.filter(m => !m.games.length).slice(0, 4);
+    return h('div', { class: 'live-cup' }, h('h2', { class: 'person' }, t.name), h('p', { class: 'quiet' }, cupText(t)), champion(t, p),
+      next.length > 0 && h('section', {}, h('h2', {}, 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, Scheibe ${m.board}` : ''))))))),
+      planSections(t, p, m => h('div', { class: matchClass(m) }, matchSides(t, m))));
+  }
+  /** Pause am Bildschirm: Logo, Uhr und letzte Ergebnisse. */
+  function pause(recent) {
+    return h('div', { class: 'pause' }, h('div', { class: 'pause-head' }, clubLogo(), h('div', { class: 'clock' })),
+      recent.length > 0 && h('section', {}, h('h2', {}, 'Letzte Ergebnisse'), h('ul', { class: 'results' }, recent.map(g => {
+        const { winners = [], rows = [] } = g.result, best = rows.find(r => winners.includes(r.p)) || rows[0];
+        return h('li', {}, h('span', {}, h('strong', {}, rows.length > 1 && winners.length ? outcome(g, winners) : rows.map(r => nameOf(r.p)).join(', ')), h('small', {}, [gameTitle(g), best && best.v].filter(Boolean).join(', '))), h('time', {}, dateOf(g.updated)));
+      }))));
+  }
+  function draw({ games, tournaments, names, recent = [] }) {
+    players = Object.entries(names).map(([id, name]) => ({ id: +id, name }));
+    const lefts = [...main.querySelectorAll('.bracket')].map(b => b.scrollLeft), top = window.scrollY;
+    idle = !games.length;
+    app.className = base + (screen && idle ? ' idle' : '') + (games.length === 1 && !tournaments.length ? ' one' : games.length && tournaments.length ? ' split' : '');
+    main.replaceChildren(...(games.length || tournaments.length ? [games.length ? h('div', { class: 'live-games' }, games.map(gameCard)) : '', ...tournaments.map(cupCard)].filter(Boolean)
+      : screen ? [pause(recent)] : [h('div', { class: 'champion' }, h('strong', {}, 'Gerade läuft kein Spiel'), h('span', {}, 'Sobald eins beginnt, erscheint es hier von selbst.'))]));
+    main.querySelectorAll('.bracket').forEach((b, i) => { b.scrollLeft = lefts[i] || 0; });
+    main.dispatchEvent(new Event('drawn'));
+    window.scrollTo(0, top);
+  }
+  load();
+}
+
 // ---------- Als App installieren ----------
 
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -1474,9 +1615,12 @@ function route() {
   const [name, arg = ''] = location.hash.slice(1).split('/');
   if (name.startsWith('einladung=')) { viewInvite(name.slice(10)); return; }
   if (name.startsWith('anfrage=')) { viewRequest(name.slice(8)); return; }
+  if (name.startsWith('zuschauen=')) { viewWatch(name.slice(10)); return; }
+  if (name.startsWith('bildschirm=')) { viewWatch(name.slice(11), true); return; }
   if (!user) { viewLogin(); return; }
   window.scrollTo(0, 0);
   const id = /^\d+$/.test(arg) && +arg;
+  if (user.viewer && ['', 'neu', 'spiel', 'turnier-neu'].includes(name)) { viewWatch(); return; }
   if (name === 'neu') viewSetup(arg);
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);
@@ -1489,6 +1633,7 @@ async function start() {
   try { ({ user, players = [], colors, icon, club = null } = await api('GET', 'state')); offline = false; } catch (e) {
     offline = true;
     gate('Keine Verbindung', h('p', {}, 'Der Server antwortet gerade nicht. Offene Würfe bleiben auf diesem Gerät gespeichert.'), button('Noch einmal versuchen', start, 'primary'));
+    if (location.hash.startsWith('#bildschirm=')) setTimeout(start, 10000); // dort drückt niemand auf den Knopf
     return;
   }
   Theme.colors(colors);

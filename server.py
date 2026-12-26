@@ -339,26 +339,36 @@ def find_invite(con, data):
     return row
 
 
-# Rolle -> (admin, inviter). Benutzer spielen und werten aus, "inviter" laden zusätzlich ein, Admins dürfen alles.
-ROLES = {"user": (0, 0), "inviter": (0, 1), "admin": (1, 0)}
+# Rolle -> (admin, inviter), aufsteigend nach Rechten. Zuschauer sehen nur zu, Benutzer spielen und werten aus,
+# "inviter" laden zusätzlich ein, "host" verwalten auch den Zuschauer-Link, Admins dürfen alles.
+ROLES = {"viewer": (0, -1), "user": (0, 0), "inviter": (0, 1), "host": (0, 2), "admin": (1, 0)}
 
 
 def role_of(row):
-    return "admin" if row["admin"] else "inviter" if row["inviter"] else "user"
+    return "admin" if row["admin"] else {-1: "viewer", 0: "user", 1: "inviter", 2: "host"}[row["inviter"]]
+
+
+def may_edit(user, owner):
+    """Eigenes ändern und löschen, der Admin alles, Zuschauer nichts."""
+    return bool(user["admin"]) or role_of(user) != "viewer" and owner == user["id"]
 
 
 def wanted_role(r):
-    """Rolle aus der Anfrage. Eine andere Rolle als Benutzer vergibt nur ein Admin."""
+    """Rolle aus der Anfrage. Rollen mit mehr Rechten als Benutzer vergibt nur ein Admin."""
     role = r.data.get("role", "user")
     if not isinstance(role, str) or role not in ROLES:
         raise ApiError(400, "Diese Rolle gibt es nicht.")
-    if role != "user" and not r.user["admin"]:
+    if role not in ("viewer", "user") and not r.user["admin"]:
         raise ApiError(403, "Diese Rolle kann nur ein Admin vergeben.")
     return role
 
 
 def may_invite(user):
-    return bool(user["admin"] or user["inviter"])
+    return role_of(user) in ("inviter", "host", "admin")
+
+
+def may_watch_link(user):
+    return role_of(user) in ("host", "admin")
 
 
 # ---------- Farben und App-Symbol ----------
@@ -521,7 +531,7 @@ def api_state(r):
     with database() as con:
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
         return {"user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
-                         "inviter": may_invite(u), "player": own["id"] if own else None}, "players": list_players(con, u),
+                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "player": own["id"] if own else None}, "players": list_players(con, u),
                 "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
@@ -590,7 +600,8 @@ def api_invite_check(r):
     with database() as con:
         row = find_invite(con, r.data)
         own = con.execute("SELECT home FROM players WHERE id = ?", (row["player_id"],)).fetchone()
-        return {"name": first_name(row), "last": row["last"], "club": row["club"], "nick": row["nick"], "home": bool(own and own["home"]), "username": row["username"], "reset": bool(row["user_id"])}
+        return {"name": first_name(row), "last": row["last"], "club": row["club"], "nick": row["nick"], "home": bool(own and own["home"]), "username": row["username"], "reset": bool(row["user_id"]),
+                "viewer": role_of(row) == "viewer" and not row["player_id"]}
 
 
 def api_invite_accept(r):
@@ -616,12 +627,14 @@ def api_invite_accept(r):
             ensure_username_free(con, username)
             linked = row["player_id"] and con.execute(
                 "SELECT id FROM players WHERE id = ? AND user_id IS NULL", (row["player_id"],)).fetchone()
-            ensure_player_name_free(con, name, linked["id"] if linked else 0, nick)
+            watcher = role_of(row) == "viewer" and not linked  # schaut nur zu und ist deshalb kein Spieler
+            if not watcher:
+                ensure_player_name_free(con, name, linked["id"] if linked else 0, nick)
             user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                                   (username, name, hashed, *ROLES[role_of(row)], int(time.time()))).lastrowid
             if linked:  # bisherige Würfe gehören jetzt zu diesem Konto
                 con.execute("UPDATE players SET user_id = ?, name = ?, last = ?, club = ?, nick = ?, home = ? WHERE id = ?", (user_id, name, last, club, nick, home, linked["id"]))
-            else:
+            elif not watcher:
                 con.execute("INSERT INTO players(name, last, club, nick, home, user_id, created_by, created) VALUES(?,?,?,?,?,?,?,?)",
                             (name, last, club, nick, home, user_id, user_id, int(time.time())))
             audit(r, "konto_per_einladung_erstellt", ziel=username, rolle=role_of(row))
@@ -697,13 +710,13 @@ def api_request_approve(r):
         name = row["name"]
         if player is not None:
             name = free_player(con, r, player)["name"]
-        else:
+        elif role != "viewer":
             ensure_player_name_free(con, name, nick=row["nick"])
         user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                               (row["username"], name, row["password"], *ROLES[role], int(time.time()))).lastrowid
         if player is not None:
             con.execute("UPDATE players SET user_id = ? WHERE id = ?", (user_id, player))
-        else:
+        elif role != "viewer":
             con.execute("INSERT INTO players(name, last, club, nick, home, user_id, created_by, created) VALUES(?,?,?,?,?,?,?,?)",
                         (name, row["last"], row["club"], row["nick"], row["home"], user_id, user_id, int(time.time())))
         con.execute("DELETE FROM requests WHERE id = ?", (row["id"],))
@@ -734,13 +747,157 @@ def api_request_key_off(r):
     return {}
 
 
+# ---------- Zuschauen ohne Anmeldung, per Link vom Admin ----------
+
+WATCH_HOURS = 12  # was länger ruht, läuft nicht mehr
+WATCH_DAYS = (1, 7, 30, 0)  # wählbare Gültigkeit des Links, 0 = unbegrenzt
+WATCH_DAYS_HOST = (1, 7)  # wer kein Admin ist, gibt ihn höchstens eine Woche frei
+SCREEN_RESULTS = 6  # letzte Ergebnisse auf dem Bildschirm im Vereinsheim, wenn nichts läuft
+WATCH_DONE = 300  # so viele Sekunden bleibt ein beendetes Spiel mit seinem Sieger stehen
+
+
+def watch_key(con):
+    """Schlüssel im Zuschauer-Link oder None, wenn abgeschaltet oder abgelaufen. Im Klartext, damit man ihn wieder anzeigen kann."""
+    row = con.execute("SELECT value FROM settings WHERE key = 'zuschauer_schluessel'").fetchone()
+    until = watch_until(con)
+    return row["value"] if row and (not until or time.time() < until) else None
+
+
+def screen_key(con):
+    """Schlüssel im Link für den Bildschirm im Vereinsheim. Gilt, bis ein Admin ihn abschaltet oder erneuert."""
+    row = con.execute("SELECT value FROM settings WHERE key = 'bildschirm_schluessel'").fetchone()
+    return row and row["value"]
+
+
+def program_version():
+    """Ändert sich mit jedem Update, damit der Bildschirm sich dann selbst neu lädt."""
+    digest = hashlib.sha256()
+    for name, _ in FILES.values():
+        with open(os.path.join(STATIC, name), "rb") as file:
+            digest.update(file.read())
+    return digest.hexdigest()[:16]
+
+
+def watch_until(con):
+    """Ende der Gültigkeit in Sekunden seit 1970, 0 = unbegrenzt."""
+    row = con.execute("SELECT value FROM settings WHERE key = 'zuschauer_bis'").fetchone()
+    return int(row["value"]) if row else 0
+
+
+def save_watch_until(con, days):
+    con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('zuschauer_bis', ?)", (str(int(time.time()) + days * 86400 if days else 0),))
+
+
+def wanted_days(r):
+    days = r.data.get("days", 1)
+    if type(days) is not int or days not in WATCH_DAYS:
+        raise ApiError(400, "Bitte auswählen, wie lange der Link gilt.")
+    if days not in WATCH_DAYS_HOST and not r.user["admin"]:
+        raise ApiError(403, "Länger als eine Woche darf nur ein Admin den Zuschauer-Link freigeben.")
+    return days
+
+
+def watch_names(con, ids):
+    """Nur Spitzname oder Vorname, bei Gleichheit mit dem ersten Buchstaben des Nachnamens. Der ganze Name bleibt intern."""
+    rows = [p for p in con.execute("SELECT id, name, last, nick FROM players ORDER BY id") if p["id"] in ids]
+    short = {p["id"]: p["nick"] or first_name(p) for p in rows}
+    count = {}
+    for name in short.values():
+        count[name.casefold()] = count.get(name.casefold(), 0) + 1
+    return {p["id"]: short[p["id"]] + (f" {p['last'][0]}." if count[short[p["id"]].casefold()] > 1 and p["last"] else "") for p in rows}
+
+
+def api_watch(r):
+    """Laufende Spiele und Turniere von heute. Nichts anderes: kein Verlauf, keine Statistik, keine Bilder, keine Zugänge.
+    Der Bildschirm im Vereinsheim bekommt dazu die letzten Ergebnisse."""
+    given, now, screen = r.data.get("token"), time.time(), r.data.get("screen") is True
+    with database() as con:
+        key = screen_key(con) if screen else watch_key(con)
+        if r.user and given is None and not screen:
+            pass  # wer angemeldet ist, braucht keinen Link
+        elif not key or not isinstance(given, str) or not hmac.compare_digest(key.encode(), given.encode()):
+            raise ApiError(404, "Dieser Bildschirm-Link gilt nicht mehr. Den neuen zeigt ein Admin unter Verwaltung an." if screen
+                           else "Dieser Zuschauer-Link gilt nicht mehr. Bitte beim Verein nach dem neuen fragen.")
+        rows = con.execute(GAMES + "WHERE (g.status = 'open' AND g.updated > ?) OR (g.status = 'done' AND g.updated > ?) "
+                           "ORDER BY g.status = 'open' DESC, g.updated DESC LIMIT 40", (now - WATCH_HOURS * 3600, now - WATCH_DONE)).fetchall()
+        games, busy = [], set()
+        for g in rows:
+            game = {key: g[key] for key in ("id", "mode", "status", "tournament_name", "board")}
+            game.update(config=json.loads(g["config"]), events=json.loads(g["events"]))
+            ids = set(game_players(game["config"], game["events"]))
+            if g["status"] == "done" and ids & busy:
+                continue  # die Spieler sind schon im nächsten Spiel
+            busy |= ids
+            games.append(game)
+        games = sorted(games[:8], key=lambda g: (g["board"] or 99, g["id"]))
+        cups = []
+        for t in con.execute("SELECT * FROM tournaments t WHERE created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
+                             "AND g.updated > ?) ORDER BY id DESC LIMIT 2", (now - WATCH_HOURS * 3600,) * 2).fetchall():
+            cups.append(tournament_out(con, t, {"admin": 0, "inviter": -1, "id": None}))
+            del cups[-1]["mine"]
+        shown = {p for g in games for p in game_players(g["config"], g["events"])} | {p for t in cups for p in t["players"]}
+        extra = {}
+        if screen:
+            recent = [{"id": g["id"], "mode": g["mode"], "updated": g["updated"], "tournament_name": g["tournament_name"],
+                       "config": json.loads(g["config"]), "result": json.loads(g["result"])}
+                      for g in con.execute(GAMES + "WHERE g.status = 'done' ORDER BY g.updated DESC LIMIT ?", (SCREEN_RESULTS,))]
+            shown |= {p for g in recent for p in g["config"]["players"]} | {row["p"] for g in recent for row in g["result"].get("rows", [])}
+            extra = {"recent": recent, "app": f"{program_version()}-{club_version(con)}"}
+        out = {"games": games, "tournaments": cups, "names": watch_names(con, shown), **extra}
+    version = hashlib.sha256(json.dumps(out).encode()).hexdigest()[:16]
+    return {"same": True} if r.data.get("version") == version else {**out, "version": version}
+
+
+def api_watch_key_new(r):
+    """Einschalten oder neuen Link erzeugen; der bisherige gilt dann nicht mehr."""
+    days = wanted_days(r)
+    with database(write=True) as con:
+        save_watch_until(con, days)
+        con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('zuschauer_schluessel', ?)", (secrets.token_urlsafe(16),))
+    audit(r, "zuschauer_link_erzeugt", tage=days)
+    return {}
+
+
+def api_watch_key_days(r):
+    """Gültigkeit ab jetzt neu setzen, der Link bleibt derselbe."""
+    days = wanted_days(r)
+    with database(write=True) as con:
+        if not watch_key(con):
+            raise ApiError(409, "Der Zuschauer-Link ist abgelaufen oder abgeschaltet. Bitte neu einschalten.")
+        save_watch_until(con, days)
+    audit(r, "zuschauer_link_dauer", tage=days)
+    return {}
+
+
+def api_watch_key_off(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM settings WHERE key IN ('zuschauer_schluessel', 'zuschauer_bis')")
+    audit(r, "zuschauer_link_abgeschaltet")
+    return {}
+
+
+def api_screen_key_new(r):
+    """Einschalten oder neuen Link für den Bildschirm erzeugen; der bisherige gilt dann nicht mehr."""
+    with database(write=True) as con:
+        con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('bildschirm_schluessel', ?)", (secrets.token_urlsafe(16),))
+    audit(r, "bildschirm_link_erzeugt")
+    return {}
+
+
+def api_screen_key_off(r):
+    with database(write=True) as con:
+        con.execute("DELETE FROM settings WHERE key = 'bildschirm_schluessel'")
+    audit(r, "bildschirm_link_abgeschaltet")
+    return {}
+
+
 # ---------- Spieler ----------
 
 def list_players(con, user):
     pictures = {(p["player_id"], p["kind"]): p["version"] for p in con.execute("SELECT player_id, kind, version FROM pictures")}
     return [{"id": p["id"], "name": p["name"], "first": first_name(p), "last": p["last"], "club": p["club"], "nick": p["nick"], "home": bool(p["home"]), "account": p["user_id"] is not None,
              "photo": pictures.get((p["id"], "photo")), "logo": pictures.get((p["id"], "logo")),
-             "mine": bool(user["admin"]) or p["user_id"] == user["id"] or p["user_id"] is None and p["created_by"] == user["id"]}
+             "mine": may_edit(user, p["created_by"] if p["user_id"] is None else p["user_id"])}
             for p in con.execute("SELECT * FROM players ORDER BY name COLLATE NOCASE")]
 
 
@@ -902,7 +1059,7 @@ GAMES = "SELECT g.*, t.name AS tournament_name FROM games g LEFT JOIN tournament
 
 def owns_game(g, user):
     """Abbrechen und löschen darf, wer das Spiel angelegt hat, und jeder Admin. Mitschreiben dürfen alle."""
-    return bool(user["admin"]) or g["created_by"] == user["id"]
+    return may_edit(user, g["created_by"])
 
 
 def game_out(g, user, events=True):
@@ -1061,7 +1218,7 @@ def find_tournament(con, r):
 def tournament_out(con, t, user):
     out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "boards", "created")}
     out.update(third=bool(t["third"]), doubles=bool(t["doubles"]), config=json.loads(t["config"]), players=json.loads(t["players"]),
-               walkovers=json.loads(t["walkovers"]), mine=bool(user["admin"]) or t["created_by"] == user["id"])
+               walkovers=json.loads(t["walkovers"]), mine=may_edit(user, t["created_by"]))
     out["games"] = [{"id": g["id"], "match": g["match"], "board": g["board"], "status": g["status"], "players": json.loads(g["config"])["players"],
                      "winners": json.loads(g["result"]).get("winners", [])}
                     for g in con.execute("SELECT * FROM games WHERE tournament = ? ORDER BY id", (t["id"],))]
@@ -1090,7 +1247,7 @@ def api_tournament_boards(r):
     boards = wanted_boards(r.data.get("boards"))
     with database(write=True) as con:
         t = find_tournament(con, r)
-        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+        if not may_edit(r.user, t["created_by"]):
             raise ApiError(403, "Die Scheiben ändern darf nur, wer das Turnier angelegt hat, oder ein Admin.")
         busy = con.execute("SELECT max(board) FROM games WHERE tournament = ? AND status = 'open'", (t["id"],)).fetchone()[0] or 0
         if busy > boards:
@@ -1131,7 +1288,7 @@ def api_walkover(r):
         raise ApiError(400, "Diese Paarung gibt es nicht.")
     with database(write=True) as con:
         t = find_tournament(con, r)
-        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+        if not may_edit(r.user, t["created_by"]):
             raise ApiError(403, "Kampflos werten darf nur, wer das Turnier angelegt hat, oder ein Admin.")
         walkovers = json.loads(t["walkovers"])
         walkovers.pop(match, None)
@@ -1147,7 +1304,7 @@ def api_tournament_delete(r):
     """Turnier löschen; seine Spiele bleiben für die Statistik erhalten."""
     with database(write=True) as con:
         t = find_tournament(con, r)
-        if not r.user["admin"] and t["created_by"] != r.user["id"]:
+        if not may_edit(r.user, t["created_by"]):
             raise ApiError(403, "Löschen darf nur, wer das Turnier angelegt hat, oder ein Admin.")
         con.execute("DELETE FROM tournaments WHERE id = ?", (t["id"],))
     audit(r, "turnier_geloescht", id=r.arg)
@@ -1163,11 +1320,15 @@ def api_admin(r):
                  for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
         invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
                     "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
-                   con.execute("SELECT * FROM invites WHERE user_id IS NULL AND expires > ? AND admin + inviter <= ? ORDER BY id",
+                   con.execute("SELECT * FROM invites WHERE user_id IS NULL AND expires > ? AND (? OR admin = 0 AND inviter <= 0) ORDER BY id",
                                (time.time(), r.user["admin"]))]
         requests, key = [dict(q) for q in open_requests(con)], request_key(con)
+        watch, until = watch_key(con) if may_watch_link(r.user) else None, watch_until(con)
+        screen = screen_key(con) if r.user["admin"] else None
     link = {"path": f"/#anfrage={key}", "base": PUBLIC_URL} if key else None
-    return {"users": users, "invites": invites, "requests": requests, "request_link": link}
+    return {"users": users, "invites": invites, "requests": requests, "request_link": link,
+            "screen_link": {"path": f"/#bildschirm={screen}", "base": PUBLIC_URL} if screen else None,
+            "watch_link": {"path": f"/#zuschauen={watch}", "base": PUBLIC_URL, "until": until} if watch else None}
 
 
 def free_player(con, r, player):
@@ -1184,7 +1345,7 @@ def open_invite(con, r):
     row = con.execute("SELECT * FROM invites WHERE id = ? AND user_id IS NULL", (r.arg,)).fetchone()
     if not row:
         raise ApiError(404, "Diese Einladung gibt es nicht mehr.")
-    if role_of(row) != "user" and not r.user["admin"]:
+    if role_of(row) not in ("viewer", "user") and not r.user["admin"]:
         raise ApiError(403, "Das darf nur der Admin.")
     if not r.user["admin"] and row["created_by"] != r.user["id"]:
         raise ApiError(403, "Das darf nur, wer die Einladung erstellt hat, oder ein Admin.")
@@ -1237,14 +1398,29 @@ def drop_links_by(con, user_id):
     con.execute("DELETE FROM invites WHERE created_by = ?", (user_id,))
 
 
+def ensure_own_player(con, user):
+    """Wer bisher nur zugeschaut hat, bekommt mit der neuen Rolle seinen Spieler."""
+    if role_of(user) != "viewer" or con.execute("SELECT 1 FROM players WHERE user_id = ?", (user["id"],)).fetchone():
+        return
+    name = user["name"]
+    try:
+        ensure_player_name_free(con, name)
+    except ApiError:
+        raise ApiError(409, f"Einen Spieler namens {name} gibt es schon. Bitte erst diesen Spieler oder den Zugang umbenennen.") from None
+    con.execute("INSERT INTO players(name, last, user_id, created_by, created) VALUES(?,?,?,?,?)",
+                (name, name.partition(" ")[2] if name.count(" ") == 1 else "", user["id"], user["id"], int(time.time())))
+
+
 def api_user_update(r):
     with database(write=True) as con:
         user = other_user(con, r)
         if "role" in r.data:
             role = wanted_role(r)
-            rank = list(ROLES)  # aufsteigend: user, inviter, admin
+            rank = list(ROLES)
             if rank.index(role) < rank.index(role_of(user)):
                 drop_links_by(con, user["id"])
+            if role != "viewer":
+                ensure_own_player(con, user)
             con.execute("UPDATE users SET admin = ?, inviter = ? WHERE id = ?", (*ROLES[role], user["id"]))
             audit(r, "rolle_gesetzt", ziel=user["username"], rolle=role)
         if isinstance(r.data.get("active"), bool):
@@ -1275,7 +1451,7 @@ def api_user_reset(r):
     return link
 
 
-# (Methode, Pfad, Funktion, wer darf: all, user, inviter, admin)
+# (Methode, Pfad, Funktion, wer darf: all, user = jeder Angemeldete, player = alle außer Zuschauern, inviter, host, admin)
 ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("GET", r"/api/state", api_state, "all"),
     ("POST", r"/api/login", api_login, "all"),
@@ -1285,26 +1461,32 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/invite/accept", api_invite_accept, "all"),
     ("POST", r"/api/request/check", api_request_check, "all"),
     ("POST", r"/api/request", api_request, "all"),
-    ("POST", r"/api/players", api_player_create, "user"),
-    ("PUT", r"/api/players/([0-9]{1,15})", api_player_update, "user"),
-    ("DELETE", r"/api/players/([0-9]{1,15})", api_player_delete, "user"),
-    *((method, rf"/api/players/([0-9]{{1,15}})/{kind}", functools.partial(func, kind), "user")
+    ("POST", r"/api/watch", api_watch, "all"),
+    ("POST", r"/api/admin/watch-key", api_watch_key_new, "host"),
+    ("PUT", r"/api/admin/watch-key", api_watch_key_days, "host"),
+    ("DELETE", r"/api/admin/watch-key", api_watch_key_off, "host"),
+    ("POST", r"/api/admin/screen-key", api_screen_key_new, "admin"),
+    ("DELETE", r"/api/admin/screen-key", api_screen_key_off, "admin"),
+    ("POST", r"/api/players", api_player_create, "player"),
+    ("PUT", r"/api/players/([0-9]{1,15})", api_player_update, "player"),
+    ("DELETE", r"/api/players/([0-9]{1,15})", api_player_delete, "player"),
+    *((method, rf"/api/players/([0-9]{{1,15}})/{kind}", functools.partial(func, kind), "user" if method == "GET" else "player")
       for kind in ("photo", "logo") for method, func in (("GET", api_picture), ("PUT", api_picture_save), ("DELETE", api_picture_delete))),
     ("GET", r"/api/club-logo", api_club_logo, "all"),
     ("PUT", r"/api/admin/club-logo", api_club_logo_save, "admin"),
     ("DELETE", r"/api/admin/club-logo", api_club_logo_delete, "admin"),
     ("GET", r"/api/games", api_games, "user"),
-    ("POST", r"/api/games", api_game_create, "user"),
+    ("POST", r"/api/games", api_game_create, "player"),
     ("GET", r"/api/games/([0-9]{1,15})", api_game_get, "user"),
-    ("PUT", r"/api/games/([0-9]{1,15})", api_game_save, "user"),
-    ("DELETE", r"/api/games/([0-9]{1,15})", api_game_delete, "user"),
+    ("PUT", r"/api/games/([0-9]{1,15})", api_game_save, "player"),
+    ("DELETE", r"/api/games/([0-9]{1,15})", api_game_delete, "player"),
     ("GET", r"/api/stats", api_stats, "user"),
     ("GET", r"/api/tournaments", api_tournaments, "user"),
-    ("POST", r"/api/tournaments", api_tournament_create, "user"),
+    ("POST", r"/api/tournaments", api_tournament_create, "player"),
     ("GET", r"/api/tournaments/([0-9]{1,15})", api_tournament_get, "user"),
-    ("PUT", r"/api/tournaments/([0-9]{1,15})/walkover", api_walkover, "user"),
-    ("PUT", r"/api/tournaments/([0-9]{1,15})/boards", api_tournament_boards, "user"),
-    ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "user"),
+    ("PUT", r"/api/tournaments/([0-9]{1,15})/walkover", api_walkover, "player"),
+    ("PUT", r"/api/tournaments/([0-9]{1,15})/boards", api_tournament_boards, "player"),
+    ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "player"),
     ("GET", r"/api/admin", api_admin, "inviter"),
     ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
     ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
@@ -1406,6 +1588,10 @@ class Handler(BaseHTTPRequestHandler):
             self.data = {} if method == "GET" else self.read_body(MAX_BODY if self.user else 16384)
             if role != "all" and not self.user:
                 raise ApiError(401, "Bitte zuerst anmelden.")
+            if role == "player" and role_of(self.user) == "viewer":
+                raise ApiError(403, "Als Zuschauer kannst du nur zusehen. Zum Mitspielen gibt dir ein Admin eine andere Rolle.")
+            if role == "host" and not may_watch_link(self.user):
+                raise ApiError(403, "Den Zuschauer-Link darfst du nicht verwalten. Das Recht dazu gibt dir ein Admin.")
             if role == "admin" and not self.user["admin"]:
                 raise ApiError(403, "Das darf nur der Admin.")
             if role == "inviter" and not may_invite(self.user):
