@@ -95,7 +95,18 @@ curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/
 
 ## Installieren und aktualisieren ohne Proxmox
 
-    sudo sh deploy/install.sh
+Debian oder Ubuntu mit systemd, auch in einem schon vorhandenen Container. Alles als root ausführen.
+Zuerst die nötigen Pakete, sie fehlen auf schlanken Systemen oft (`sqlite3` nur für die Sicherung):
+
+```bash
+apt update && apt install -y curl ca-certificates python3 sqlite3
+```
+
+Dann herunterladen und installieren. Derselbe Befehl aktualisiert später auch, Einstellungen und Daten bleiben:
+
+```bash
+curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/main | tar xz -C /tmp && sh /tmp/dartsboard-main/deploy/install.sh
+```
 
 Programm in `/opt/dartsboard`, Einstellungen in `/etc/dartsboard.env`, Daten in `/var/lib/dartsboard/dartsboard.db`.
 Der erste Aufruf zeigt den Link für den ersten Admin.
