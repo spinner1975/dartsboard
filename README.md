@@ -45,7 +45,31 @@ Die Rolle legt ein Admin beim Einladen oder Freigeben fest und kann sie jederzei
 
 Gespeichert werden nur Einstellungen und Würfe. Neue Auswertungen gelten damit auch für alte Spiele.
 
-## Installieren und aktualisieren
+## Installieren auf Proxmox (LXC)
+
+In der Shell des Proxmox-Servers als root:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/spinner1975/dartsboard/main/deploy/proxmox.sh)"
+```
+
+Das Skript legt einen neuen, unprivilegierten Debian-Container an und installiert Dartsboard darin. Vorher fragt es ab:
+
+- Container-ID, Name und Speicher
+- Netzwerkbrücke, VLAN, IP-Adresse (fest oder DHCP), Gateway und DNS-Server
+- Port der Webseite, auf Wunsch die öffentliche Adresse und den Reverse Proxy
+- Root-Passwort des Containers
+
+Angelegt wird erst nach einer Bestätigung. Am Ende erscheint der Link, mit dem du den ersten Admin einrichtest.
+Im Heimnetz läuft die Seite über HTTP. Aus dem Internet nur über einen Reverse Proxy mit HTTPS erreichbar machen.
+
+Aktualisieren, im Container als root (Einstellungen und Daten bleiben):
+
+```bash
+curl -fsSL https://codeload.github.com/spinner1975/dartsboard/tar.gz/refs/heads/main | tar xz -C /tmp && sh /tmp/dartsboard-main/deploy/install.sh
+```
+
+## Installieren und aktualisieren ohne Proxmox
 
     sudo sh deploy/install.sh
 
