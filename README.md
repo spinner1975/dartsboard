@@ -22,7 +22,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Andere Vereine einladen: Link oder PDF mit Termin, Adresse und Route für die Navi-App (Google Maps, Apple Karten oder andere), ohne Zugang zum Dartsboard.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
-- Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Hell oder dunkel stellt man direkt am Tablet ein. Löschen und Verwalten geht dort nicht.
+- Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Hell oder dunkel wechselt man dort oben rechts. Löschen und Verwalten geht dort nicht.
 - Verwaltung zeigt Temperatur, Speicher und Adresse des Geräts und lädt eine Sicherung herunter. Gibt es ein Update, steht bei Admins oben neben dem Namen ein Schild.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 
