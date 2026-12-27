@@ -20,6 +20,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Mit dem Haken „Angemeldet bleiben“ endet eine Anmeldung erst nach 30 Tagen ohne Nutzung, sonst nach 4 Stunden. Jeder kann seine anderen Geräte abmelden, ein Admin jeden Benutzer.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
+- Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Löschen und Verwalten geht dort nicht.
 - Verwaltung zeigt Temperatur, Speicher und Adresse des Geräts und lädt eine Sicherung herunter.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 

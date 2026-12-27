@@ -153,7 +153,7 @@ function page(current, title, ...body) {
   app.replaceChildren(
     h('header', { class: 'top' }, brand(),
       h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, href === '#' && user.viewer ? 'Live' : text))),
-      h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
+      user.tablet ? h('div', { class: 'account' }, h('span', {}, user.name)) : h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
         user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
@@ -246,16 +246,22 @@ async function viewHome() {
     h('section', {}, h('h2', {}, 'Neues Spiel'),
       h('div', { class: 'starts' }, [301, 501, 701, 1001].map(n => card('x01-' + n, String(n)))),
       h('div', { class: 'modes' }, card('cricket', 'Cricket', '15 bis 20 und Bull'), card('zufall', 'Zufalls-Cricket', 'Sechs ausgeloste Zahlen und Bull'))),
-    h('section', {}, h('h2', {}, 'Turnier'), h('div', { class: 'modes' }, h('a', { class: 'mode', href: '#turnier-neu' }, h('strong', {}, 'Neues Turnier'), h('span', {}, 'K.-o. oder jeder gegen jeden')))),
+    !user.tablet && h('section', {}, h('h2', {}, 'Turnier'), h('div', { class: 'modes' }, h('a', { class: 'mode', href: '#turnier-neu' }, h('strong', {}, 'Neues Turnier'), h('span', {}, 'K.-o. oder jeder gegen jeden')))),
     h('section', {}, h('h2', {}, 'Training'), h('div', { class: 'modes three' },
       card('shanghai', 'Shanghai', 'Jede Runde eine andere Zahl'), card('clock', 'Around the Clock', 'Von 1 bis 20 der Reihe nach'),
       card('fox', 'Fuchsjagd', 'Die Jäger holen den Fuchs ein'))));
+  await fillHome(waiting, cups, running);
+}
+/** Laufende Spiele, Turniere und wartende Anfragen auf der Startseite. */
+async function fillHome(waiting, cups, running, quiet = false) {
   try {
     const [{ open }, state] = await Promise.all([api('GET', 'games'), api('GET', 'state')]);
     if (state.user) ({ user, players } = state);
+    running.replaceChildren();
     if (state.requests) waiting.append(h('a', { class: 'btn primary wide', href: '#verwaltung' }, state.requests === 1 ? 'Eine Zugangsanfrage wartet' : `${state.requests} Zugangsanfragen warten`));
     api('GET', 'tournaments').then(({ tournaments }) => {
       const list = tournaments.map(t => [t, Tournament.plan(t)]).filter(([, p]) => !p.done);
+      cups.replaceChildren();
       if (list.length) cups.append(h('h2', {}, list.length === 1 ? 'Laufendes Turnier' : 'Laufende Turniere'), h('div', { class: 'running' }, list.map(tournamentCard)));
     }).catch(() => {});
     if (!open.length) return;
@@ -265,7 +271,118 @@ async function viewHome() {
         h('span', {}, game.sides().map(p => `${sideName(g, p.id)} ${{ x01: p.left, cricket: p.points, shanghai: p.points }[g.mode] ?? game.summary(p)}`).join(', ')),
         h('em', {}, 'Weiterspielen'));
     })));
-  } catch (e) { if (user) toast(e.message, true); }
+  } catch (e) { if (user && !quiet) toast(e.message, true); }
+}
+
+// ---------- Wandtablet: eigene Startseite und Pausenbild ----------
+
+const RECENT = 12;
+const remember = ids => { if (user.tablet) store.set('recent', [...ids, ...store.get('recent', []).filter(id => !ids.includes(id))].slice(0, 40)); };
+/** Spiel und Spieler antippen, los geht's. Die Reihenfolge des Antippens ist die Wurffolge. */
+function viewTablet() {
+  let kind = store.get('tablet-game', '501'), ids = [], all = false;
+  const running = h('section'), cups = h('section'), crew = h('div', { class: 'crew' }), rule = h('p', { class: 'quiet' });
+  const start = button('Spiel starten', attempt(async () => {
+    const x01 = kind !== 'cricket';
+    const { id } = await api('POST', 'games', { mode: x01 ? 'x01' : 'cricket', config: x01 ? { start: +kind, in: 'single', out: 'double', players: ids } : { numbers: Darts.CRICKET, random: false, players: ids } });
+    remember(ids);
+    go('#spiel/' + id);
+  }), 'primary wide');
+  const games = h('div', { class: 'starts three' });
+  function draw() {
+    games.replaceChildren(...[['301', '301'], ['501', '501'], ['cricket', 'Cricket']].map(([key, text]) => h('button', { type: 'button', class: 'mode', 'aria-pressed': String(kind === key), onclick: () => { kind = key; store.set('tablet-game', key); draw(); } }, h('strong', {}, text))));
+    rule.textContent = kind === 'cricket' ? '15 bis 20 und Bull, jede Zahl dreimal treffen.' : 'Beliebig anfangen, mit einem Doppel ausmachen.';
+    ids = ids.filter(id => players.some(p => p.id === id));
+    const recent = store.get('recent', []), rank = p => (recent.indexOf(p.id) + 1 || 1e6);
+    const list = [...players].sort((a, b) => rank(a) - rank(b)), shown = list.filter((p, i) => all || i < RECENT || ids.includes(p.id));
+    crew.replaceChildren(...shown.map(p => h('button', { type: 'button', class: 'face', 'aria-pressed': String(ids.includes(p.id)), onclick: () => { ids = ids.includes(p.id) ? ids.filter(id => id !== p.id) : [...ids, p.id]; draw(); } },
+      photoOf(p.id), h('span', {}, nameOf(p.id)), ids.includes(p.id) && h('b', {}, String(ids.indexOf(p.id) + 1)))),
+    ...[!all && list.length > shown.length && button('Alle Spieler zeigen', () => { all = true; draw(); }), button('Gast anlegen', guest)].filter(Boolean));
+    start.disabled = !ids.length;
+    start.textContent = ids.length ? 'Spiel starten' : 'Erst Spieler antippen';
+  }
+  function guest() {
+    const el = dialog('Gast anlegen', form([field('Vorname', { name: 'name', maxlength: 30, required: true, autocomplete: 'off' }), field('Nachname', { name: 'last', maxlength: 30, autocomplete: 'off' })], 'Anlegen', async d => {
+      const res = await api('POST', 'players', d);
+      ({ players } = res);
+      ids = [...ids, res.id];
+      remember([res.id]);
+      el.close();
+      draw();
+    }));
+  }
+  draw();
+  const full = document.fullscreenEnabled && !installed && button('Vollbild', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}));
+  page('#', '', installHint(), cups, running, h('section', {}, h('h2', {}, 'Neues Spiel'), games, rule),
+    h('section', {}, h('h2', {}, 'Wer spielt?'), crew),
+    h('div', { class: 'actions left' }, button('Andere Spiele und Regeln', () => { if (ids.length) store.set('lineup', ids); go('#auswahl'); }), full), h('div', { class: 'sticky' }, start));
+  const load = async quiet => { const before = JSON.stringify(players); await fillHome(h('div'), cups, running, quiet); if (user && JSON.stringify(players) !== before) draw(); };
+  load(false);
+  const timer = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 15000);
+  leave = () => clearInterval(timer);
+}
+
+// Alles jede Minute ein Stück verschieben, damit sich in der Pause nichts einbrennt
+const SHIFTS = ['0 0', '.7rem .5rem', '0 1rem', '-.7rem .5rem'];
+function showClock(el) {
+  const now = new Date();
+  if (el) el.replaceChildren(h('strong', {}, now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })), h('span', {}, now.toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' })));
+  return SHIFTS[now.getMinutes() % SHIFTS.length];
+}
+/** Pausenbild: Logo, Uhr und letzte Ergebnisse. */
+function pausePicture(recent) {
+  return h('div', { class: 'pause' }, h('div', { class: 'pause-head' }, clubLogo(), h('div', { class: 'clock' })),
+    recent.length > 0 && h('section', {}, h('h2', {}, 'Letzte Ergebnisse'), h('ul', { class: 'results' }, recent.map(g => {
+      const { winners = [], rows = [] } = g.result, best = rows.find(r => winners.includes(r.p)) || rows[0];
+      return h('li', {}, h('span', {}, h('strong', {}, rows.length > 1 && winners.length ? outcome(g, winners) : rows.map(r => nameOf(r.p)).join(', ')), h('small', {}, [gameTitle(g), best && best.v].filter(Boolean).join(', '))), h('time', {}, dateOf(g.updated)));
+    }))));
+}
+
+const REST = 5 * 60000, REST_PLAYING = 30 * 60000; // mitten im Spiel erst nach einer halben Stunde
+let touched = Date.now(), rest = null, restLoaded = 0, program = '', tabletLock = null;
+const playing = () => location.hash.startsWith('#spiel/') && !app.querySelector('.finish');
+async function loadRest() {
+  restLoaded = Date.now();
+  try {
+    const [{ done }, state] = await Promise.all([api('GET', 'games'), api('GET', 'state')]);
+    if (!rest || !state.user) return;
+    if (program && state.app !== program && !playing()) { location.reload(); return; } // neue Fassung auf dem Server
+    ({ players } = state);
+    rest.replaceChildren(pausePicture(done.filter(g => g.status === 'done').slice(0, 5)));
+    showClock(rest.querySelector('.clock'));
+  } catch { /* beim nächsten Mal wieder */ }
+}
+function endRest() {
+  if (!rest) return;
+  rest.remove();
+  rest = null;
+  touched = Date.now();
+  if (user && !playing()) go('#');
+}
+function tabletTick() {
+  if (!user || !user.tablet) { endRest(); return; }
+  if (!rest && Date.now() - touched > (playing() ? REST_PLAYING : REST)) {
+    document.querySelectorAll('dialog').forEach(d => d.close());
+    rest = h('button', { type: 'button', class: 'rest', 'aria-label': 'Weiter', onclick: endRest }, pausePicture([]));
+    document.body.append(rest);
+    loadRest();
+  }
+  if (!rest) return;
+  rest.firstElementChild.style.translate = showClock(rest.querySelector('.clock'));
+  if (Date.now() - restLoaded > 60000) loadRest();
+}
+async function tabletAwake() {
+  if (!user || !user.tablet || document.visibilityState !== 'visible' || tabletLock && !tabletLock.released) return;
+  try { tabletLock = await navigator.wakeLock.request('screen'); } catch { /* nicht überall möglich */ }
+}
+for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => { touched = Date.now(); }, true);
+document.addEventListener('visibilitychange', tabletAwake);
+setInterval(tabletTick, 2000);
+
+/** Der Link aus der Verwaltung macht aus diesem Gerät ein Wandtablet. */
+function viewConnect(token) {
+  gate('Wandtablet', h('p', {}, 'Dieses Gerät bleibt danach dauerhaft verbunden, und jeder kann daran spielen. Eine bisherige Anmeldung auf diesem Gerät endet. Bitte nicht auf deinem eigenen Handy.'),
+    button('Dieses Gerät verbinden', attempt(async () => { await api('POST', 'tablet/connect', { token }); history.replaceState(null, '', '#'); await start(); }), 'primary wide'));
 }
 
 // ---------- Aufstellung: Spieler hinzufügen, rausnehmen, verschieben ----------
@@ -385,6 +502,7 @@ function viewSetup(preset) {
     const { numbers, random, fox, ...keep } = c;
     store.set('config-' + mode, keep);
     store.set('lineup', ids);
+    remember(ids);
     const { id } = await api('POST', 'games', { mode, config: { ...c, players: ids } });
     go('#spiel/' + id);
   });
@@ -457,7 +575,9 @@ async function viewGame(id) {
       const payload = { rev: g.rev, events: g.events, status: g.status === 'aborted' ? 'aborted' : game.over ? 'done' : 'open', result: game.result() };
       sent = JSON.stringify(payload.events);
       try {
-        g.rev = (await api('PUT', 'games/' + id, payload)).rev;
+        const res = await api('PUT', 'games/' + id, payload);
+        g.rev = res.rev;
+        g.mine = res.mine;
         g.status = payload.status;
         net.textContent = '';
         if (alive && !dirty && g.status === 'done' && !g.mine) refresh(); // ab jetzt ist Korrigieren gesperrt
@@ -617,7 +737,7 @@ async function viewGame(id) {
   function manage() {
     if (g.tournament) {
       const el = dialog('Turnierspiel', h('p', {}, 'In einem Turnierspiel bleiben die Spieler fest. Wer nicht mehr antritt, verliert im Turnierplan kampflos.'),
-        h('div', { class: 'actions' }, g.mine && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')));
+        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')));
       return;
     }
     const crew = lineup(() => game.order, {
@@ -625,7 +745,7 @@ async function viewGame(id) {
       order: o => { if (o.join() !== game.order.join()) push({ t: 'order', o }); },
     }, p => (game.places.includes(p) ? `fertig, Platz ${game.places.indexOf(p) + 1}` : p === game.cur && !game.over ? 'wirft gerade' : ''));
     const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'),
-      h('div', { class: 'actions' }, g.mine && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')));
+      h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')));
   }
 
   function askAbort() {
@@ -678,7 +798,7 @@ async function viewGame(id) {
       h('p', {}, game.shanghai ? 'Mit einem Shanghai: Einfach, Doppel und Triple in einer Aufnahme.' : game.summary(game.players.get(game.winners[0]))),
       game.playOn && h('ol', { class: 'places' }, game.ranking().map((p, i) => h('li', {}, h('b', {}, `${i + 1}.`), h('span', {}, nameOf(p.id)), h('small', {}, game.summary(p))))),
       game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' })) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
-      g.status === 'done' && !g.mine && h('p', { class: 'quiet' }, 'Korrigieren kann jetzt nur noch, wer das Spiel angelegt hat, oder ein Admin.'),
+      g.status === 'done' && !g.mine && h('p', { class: 'quiet' }, user.tablet ? 'Korrigieren geht am Tablet nur in den ersten 10 Minuten nach dem Ende.' : 'Korrigieren kann jetzt nur noch, wer das Spiel angelegt hat, oder ein Admin.'),
       g.tournament ? tournamentNext() : button('Revanche', attempt(async () => {
         const config = { ...g.config, players: [...game.order.slice(1), game.order[0]] };
         if (config.random) config.numbers = Darts.randomCricket();
@@ -975,7 +1095,7 @@ async function viewReport(id) {
         go('#spiel/' + id);
       }), 'primary'),
       g.tournament && button('Zum Turnier', () => go('#turnier/' + g.tournament)),
-      g.mine && button('Spiel löschen', () => askDelete(g))),
+      g.deletable && button('Spiel löschen', () => askDelete(g))),
     h('ol', { class: 'ranking' }, ranked.map((p, i) => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, game.playOn && p.active && `${i + 1}. `, game.members(p.id).map(picturesOf), sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
     lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme'),
       lineChart(lines, { xText: v => (v ? `Aufnahme ${v}` : 'Start'), label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
@@ -1029,11 +1149,11 @@ async function startMatch(t, m, board = m.board) {
 
 async function viewTournaments() {
   const body = h('div', { class: 'running' }, loading());
-  page('#turniere', 'Turniere', !user.viewer && h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
+  page('#turniere', 'Turniere', !user.viewer && !user.tablet && h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
   await attempt(async () => {
     const { tournaments } = await api('GET', 'tournaments');
     body.replaceChildren(...(tournaments.length ? tournaments.map(t => tournamentCard([t, Tournament.plan(t)]))
-      : [h('p', { class: 'quiet' }, user.viewer ? 'Noch kein Turnier.' : 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
+      : [h('p', { class: 'quiet' }, user.viewer || user.tablet ? 'Noch kein Turnier.' : 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
   })();
 }
 
@@ -1403,6 +1523,23 @@ function screenSection(data, load) {
       button('Abschalten', () => confirmDialog('Bildschirm-Link abschalten?', 'Der Bildschirm zeigt dann keine Spiele mehr.', 'Abschalten', async () => { await api('DELETE', 'admin/screen-key'); await load(); }), 'danger')]
       : button('Bildschirm-Link einschalten', attempt(renew), 'primary')));
 }
+/** Tablets an der Wand: kein Passwort, ein Link verbindet genau ein Gerät. */
+function tabletSection(data, load) {
+  const connect = link => showLink(link, `${link.name} verbinden`, `Scanne den Code mit der Kamera des Tablets und tippe dort auf „Dieses Gerät verbinden“. Er gilt ${link.days} Tage und nur einmal.`);
+  return h('section', {}, h('h2', {}, 'Wandtablet'), h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
+    h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden')),
+      button(u.logins ? 'Neu verbinden' : 'Verbinden', attempt(async () => connect(await api('POST', `admin/users/${u.id}/reset`))), 'small'),
+      u.logins > 0 && button('Abmelden', () => confirmDialog(`${u.name} abmelden?`, 'Am Tablet geht dann nichts mehr, bis du es neu verbindest.', 'Abmelden', async () => { await api('POST', `admin/users/${u.id}/logout`); await load(); }), 'small'),
+      button('Entfernen', () => confirmDialog(`${u.name} entfernen?`, 'Das Tablet verliert den Zugang. Die Spiele, die dort gespielt wurden, bleiben.', 'Entfernen', async () => { await api('DELETE', 'admin/users/' + u.id); await load(); }), 'small')))),
+    h('div', { class: 'actions left' }, button('Tablet hinzufügen', () => {
+      const el = dialog('Tablet hinzufügen', form([field('Name', { name: 'name', maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Scheibe 1' }, 'Steht oben am Tablet')], 'Weiter', async d => {
+        const link = await api('POST', 'admin/tablets', d);
+        el.close();
+        connect(link);
+        load();
+      }));
+    }, 'primary')));
+}
 const bytes = n => (n >= 1e9 ? `${(n / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : n >= 1e6 ? `${(n / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB` : `${Math.ceil(n / 1000)} KB`);
 function power(action, device) {
   const restart = action === 'reboot';
@@ -1577,7 +1714,8 @@ async function viewAdmin() {
     requestSection(data, load),
     user.host ? watchSection(data, load) : '',
     user.admin ? screenSection(data, load) : '',
-    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
+    user.admin ? tabletSection(data, load) : '',
+    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.filter(u => u.role !== 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
         let next = u.role;
@@ -1700,12 +1838,9 @@ function viewWatch(token, screen = false) {
   const base = 'watch' + (screen ? ' screen' : '');
   if (screen) {
     app.className = base;
-    // Uhr stellen und in den Pausen alles jede Minute ein Stück verschieben, damit sich nichts einbrennt
-    const SHIFTS = ['0 0', '.7rem .5rem', '0 1rem', '-.7rem .5rem'];
     const tick = () => {
-      const now = new Date(), clock = main.querySelector('.clock');
-      if (clock) clock.replaceChildren(h('strong', {}, now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })), h('span', {}, now.toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' })));
-      main.style.translate = idle ? SHIFTS[now.getMinutes() % SHIFTS.length] : '';
+      const shift = showClock(main.querySelector('.clock'));
+      main.style.translate = idle ? shift : '';
     };
     ticker = setInterval(tick, 2000);
     main.addEventListener('drawn', tick);
@@ -1749,21 +1884,13 @@ function viewWatch(token, screen = false) {
       next.length > 0 && h('section', {}, h('h2', {}, 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, Scheibe ${m.board}` : ''))))))),
       planSections(t, p, m => h('div', { class: matchClass(m) }, matchSides(t, m))));
   }
-  /** Pause am Bildschirm: Logo, Uhr und letzte Ergebnisse. */
-  function pause(recent) {
-    return h('div', { class: 'pause' }, h('div', { class: 'pause-head' }, clubLogo(), h('div', { class: 'clock' })),
-      recent.length > 0 && h('section', {}, h('h2', {}, 'Letzte Ergebnisse'), h('ul', { class: 'results' }, recent.map(g => {
-        const { winners = [], rows = [] } = g.result, best = rows.find(r => winners.includes(r.p)) || rows[0];
-        return h('li', {}, h('span', {}, h('strong', {}, rows.length > 1 && winners.length ? outcome(g, winners) : rows.map(r => nameOf(r.p)).join(', ')), h('small', {}, [gameTitle(g), best && best.v].filter(Boolean).join(', '))), h('time', {}, dateOf(g.updated)));
-      }))));
-  }
   function draw({ games, tournaments, names, recent = [] }) {
     players = Object.entries(names).map(([id, name]) => ({ id: +id, name }));
     const lefts = [...main.querySelectorAll('.bracket')].map(b => b.scrollLeft), top = window.scrollY;
     idle = !games.length;
     app.className = base + (screen && idle ? ' idle' : '') + (games.length === 1 && !tournaments.length ? ' one' : games.length && tournaments.length ? ' split' : '');
     main.replaceChildren(...(games.length || tournaments.length ? [games.length ? h('div', { class: 'live-games' }, games.map(gameCard)) : '', ...tournaments.map(cupCard)].filter(Boolean)
-      : screen ? [pause(recent)] : [h('div', { class: 'champion' }, h('strong', {}, 'Gerade läuft kein Spiel'), h('span', {}, 'Sobald eins beginnt, erscheint es hier von selbst.'))]));
+      : screen ? [pausePicture(recent)] : [h('div', { class: 'champion' }, h('strong', {}, 'Gerade läuft kein Spiel'), h('span', {}, 'Sobald eins beginnt, erscheint es hier von selbst.'))]));
     main.querySelectorAll('.bracket').forEach((b, i) => { b.scrollLeft = lefts[i] || 0; });
     main.dispatchEvent(new Event('drawn'));
     window.scrollTo(0, top);
@@ -1819,6 +1946,7 @@ function route() {
   document.querySelectorAll('dialog').forEach(d => d.close());
   const [name, arg = ''] = location.hash.slice(1).split('/');
   if (name.startsWith('einladung=')) { viewInvite(name.slice(10)); return; }
+  if (name.startsWith('tablet=')) { viewConnect(name.slice(7)); return; }
   if (name.startsWith('anfrage=')) { viewRequest(name.slice(8)); return; }
   if (name.startsWith('zuschauen=')) { viewWatch(name.slice(10)); return; }
   if (name.startsWith('bildschirm=')) { viewWatch(name.slice(11), true); return; }
@@ -1826,6 +1954,7 @@ function route() {
   window.scrollTo(0, 0);
   const id = /^\d+$/.test(arg) && +arg;
   if (user.viewer && ['', 'neu', 'spiel', 'turnier-neu'].includes(name)) { viewWatch(); return; }
+  if (user.tablet && ['', 'turnier-neu', 'konto', 'farben', 'verwaltung'].includes(name)) { viewTablet(); return; }
   if (name === 'neu') viewSetup(arg);
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);
@@ -1835,7 +1964,7 @@ function route() {
 let offline = false;
 async function start() {
   let colors, icon;
-  try { ({ user, players = [], colors, icon, club = null } = await api('GET', 'state')); offline = false; } catch (e) {
+  try { ({ user, players = [], colors, icon, club = null, app: program = '' } = await api('GET', 'state')); offline = false; } catch (e) {
     offline = true;
     gate('Keine Verbindung', h('p', {}, 'Der Server antwortet gerade nicht. Offene Würfe bleiben auf diesem Gerät gespeichert.'), button('Noch einmal versuchen', start, 'primary'));
     if (location.hash.startsWith('#bildschirm=')) setTimeout(start, 10000); // dort drückt niemand auf den Knopf
@@ -1843,6 +1972,7 @@ async function start() {
   }
   Theme.colors(colors);
   updateAppIcon(icon);
+  tabletAwake();
   route();
 }
 window.addEventListener('hashchange', route);

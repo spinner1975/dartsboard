@@ -55,6 +55,8 @@ RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arb
 # So lange gilt eine Anmeldung ohne Nutzung: mit und ohne den Haken „Angemeldet bleiben“
 STAY = 30 * 86400
 SHORT = 4 * 3600
+TABLET_STAY = 3650 * 86400  # ein Wandtablet bleibt verbunden, bis es ein Admin abmeldet
+TABLET_FIX = 600  # so lange lässt sich dort ein beendetes Spiel korrigieren
 INVITE_DAYS = 7
 RESET_DAYS = 2
 REQUEST_DAYS = 30  # so lange bleibt eine unbearbeitete Anfrage gespeichert
@@ -359,12 +361,12 @@ def create_invite(con, name, role="user", user_id=None, player_id=None, creator=
     return {"path": f"/#einladung={token}", "base": PUBLIC_URL, "days": days, "name": name}
 
 
-def find_invite(con, data):
+def find_invite(con, data, tablet=False):
     token = data.get("token")
     row = isinstance(token, str) and con.execute(
-        "SELECT i.*, u.username FROM invites i LEFT JOIN users u ON u.id = i.user_id "
+        "SELECT i.*, u.username, u.inviter AS kind FROM invites i LEFT JOIN users u ON u.id = i.user_id "
         "WHERE i.token = ? AND i.expires > ?", (token_hash(token), time.time())).fetchone()
-    if not row:
+    if not row or (row["kind"] == TABLET[1]) != tablet:  # mit dem Link fürs Tablet setzt niemand ein Passwort
         raise ApiError(404, "Dieser Link ist abgelaufen oder wurde schon benutzt. Bitte beim Admin einen neuen anfordern.")
     return row
 
@@ -372,15 +374,17 @@ def find_invite(con, data):
 # Rolle -> (admin, inviter), aufsteigend nach Rechten. Zuschauer sehen nur zu, Benutzer spielen und werten aus,
 # "inviter" laden zusätzlich ein, "host" verwalten auch den Zuschauer-Link, Admins dürfen alles.
 ROLES = {"viewer": (0, -1), "user": (0, 0), "inviter": (0, 1), "host": (0, 2), "admin": (1, 0)}
+# Das Wandtablet steht nicht in der Liste: Niemand bekommt diese Rolle und kein Tablet eine andere.
+TABLET = (0, -2)
 
 
 def role_of(row):
-    return "admin" if row["admin"] else {-1: "viewer", 0: "user", 1: "inviter", 2: "host"}[row["inviter"]]
+    return "admin" if row["admin"] else {-2: "tablet", -1: "viewer", 0: "user", 1: "inviter", 2: "host"}[row["inviter"]]
 
 
 def may_edit(user, owner):
-    """Eigenes ändern und löschen, der Admin alles, Zuschauer nichts."""
-    return bool(user["admin"]) or role_of(user) != "viewer" and owner == user["id"]
+    """Eigenes ändern und löschen, der Admin alles, Zuschauer und Wandtablet nichts."""
+    return bool(user["admin"]) or role_of(user) not in ("viewer", "tablet") and owner == user["id"]
 
 
 def wanted_role(r):
@@ -566,8 +570,9 @@ def api_state(r):
     u = r.user
     with database() as con:
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
-        return {"user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
-                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "player": own["id"] if own else None}, "players": list_players(con, u),
+        extra = {"app": f"{program_version()}-{club}"} if role_of(u) == "tablet" else {}
+        return {**extra, "user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
+                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "player": own["id"] if own else None}, "players": list_players(con, u),
                 "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
@@ -1109,14 +1114,18 @@ GAMES = "SELECT g.*, t.name AS tournament_name FROM games g LEFT JOIN tournament
 
 
 def owns_game(g, user):
-    """Abbrechen und löschen darf, wer das Spiel angelegt hat, und jeder Admin. Mitschreiben dürfen alle."""
+    """Abbrechen und nachträglich korrigieren darf, wer das Spiel angelegt hat, und jeder Admin. Mitschreiben dürfen alle.
+    Am Wandtablet steht jeder: Abbrechen geht dort nur bei eigenen Spielen, Korrigieren nur kurz nach dem Ende."""
+    if role_of(user) == "tablet":
+        fresh = g["updated"] > time.time() - TABLET_FIX
+        return fresh if g["status"] == "done" else g["created_by"] == user["id"] and (fresh or g["status"] == "open")
     return may_edit(user, g["created_by"])
 
 
 def game_out(g, user, events=True):
     out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board")}
     out["config"], out["result"] = json.loads(g["config"]), json.loads(g["result"])
-    out["mine"] = owns_game(g, user)
+    out["mine"], out["deletable"] = owns_game(g, user), may_edit(user, g["created_by"])
     if events:
         out["events"] = json.loads(g["events"])
     return out
@@ -1212,12 +1221,15 @@ def api_game_save(r):
         # Gilt in beide Richtungen: Sonst könnte jeder ein abgebrochenes Spiel wieder öffnen.
         if (status == "aborted") != (g["status"] == "aborted") and not owns_game(g, r.user):
             raise ApiError(403, "Abbrechen oder wieder öffnen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
+        if status == "aborted" and role_of(r.user) == "tablet" and g["created_by"] != r.user["id"]:
+            raise ApiError(403, "Am Tablet lassen sich nur Spiele abbrechen, die dort angelegt wurden.")
         # Nach dem Sieg um die Plätze weiterspielen darf jeder, der mitschreibt: einmal, und nur angehängt.
         old = json.loads(g["events"])
         plays_on = (g["status"] == "done" and status != "aborted" and g["mode"] == "x01" and PLAY_ON not in old
                     and events[:len(old) + 1] == old + [PLAY_ON])
         if g["status"] != "open" and not plays_on and not owns_game(g, r.user):
-            raise ApiError(403, "Ein beendetes Spiel ändert nur noch, wer es angelegt hat, oder ein Admin.")
+            raise ApiError(403, "Am Tablet lässt sich ein Spiel nur in den ersten 10 Minuten nach dem Ende korrigieren." if role_of(r.user) == "tablet"
+                           else "Ein beendetes Spiel ändert nur noch, wer es angelegt hat, oder ein Admin.")
         if g["tournament"] and any(isinstance(e, dict) for e in events):
             raise ApiError(400, "In einem Turnierspiel bleiben die Spieler fest.")
         config = json.loads(g["config"])
@@ -1225,15 +1237,16 @@ def api_game_save(r):
         ensure_players(con, set(game_players(config, events)) - set(before))
         con.execute("UPDATE games SET events = ?, status = ?, result = ?, rev = rev + 1, updated = ? WHERE id = ?",
                     (json.dumps(events, separators=(",", ":")), status, json.dumps(result), int(time.time()), g["id"]))
+        mine = owns_game(find_game(con, r), r.user)
     if g["status"] != "open" and not plays_on:
         audit(r, "beendetes_spiel_geaendert", id=g["id"], stand=status)
-    return {"rev": g["rev"] + 1}
+    return {"rev": g["rev"] + 1, "mine": mine}
 
 
 def api_game_delete(r):
     with database(write=True) as con:
         g = find_game(con, r)
-        if not owns_game(g, r.user):
+        if not may_edit(r.user, g["created_by"]):
             raise ApiError(403, "Löschen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
         con.execute("DELETE FROM games WHERE id = ?", (g["id"],))
     audit(r, "spiel_geloescht", id=r.arg)
@@ -1468,6 +1481,8 @@ def api_user_update(r):
         user = other_user(con, r)
         if "role" in r.data:
             role = wanted_role(r)
+            if role_of(user) == "tablet":
+                raise ApiError(400, "Ein Wandtablet behält seine Rolle.")
             rank = list(ROLES)
             if rank.index(role) < rank.index(role_of(user)):
                 drop_links_by(con, user["id"])
@@ -1507,9 +1522,38 @@ def api_user_delete(r):
 def api_user_reset(r):
     with database(write=True) as con:
         user = other_user(con, r)
-        link = create_invite(con, user["name"], user_id=user["id"], creator=r.user["id"])
+        link = (tablet_link if role_of(user) == "tablet" else create_invite)(con, user["name"], user_id=user["id"], creator=r.user["id"])
     audit(r, "anmeldelink_erstellt", ziel=user["username"])
     return link
+
+
+# ---------- Wandtablet: ein Gerät ohne Passwort, an dem alle spielen ----------
+
+def tablet_link(con, name, user_id, creator):
+    link = create_invite(con, name, user_id=user_id, creator=creator)
+    return {**link, "path": link["path"].replace("#einladung=", "#tablet=")}
+
+
+def api_tablet_create(r):
+    name = text(r.data, "name", "Name", 30)
+    username, hashed = f"tablet-{secrets.token_hex(4)}", hash_password(secrets.token_urlsafe(32))  # das Passwort kennt niemand
+    with database(write=True) as con:
+        user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
+                              (username, name, hashed, *TABLET, int(time.time()))).lastrowid
+        link = tablet_link(con, name, user_id, r.user["id"])
+    audit(r, "tablet_angelegt", name=name)
+    return link
+
+
+def api_tablet_connect(r):
+    """Der Link verbindet genau ein Gerät. Ein früher verbundenes verliert dabei den Zugang."""
+    with database(write=True) as con:
+        row = find_invite(con, r.data, tablet=True)
+        con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
+        con.execute("DELETE FROM sessions WHERE user_id = ?", (row["user_id"],))
+        r.start_session(con, row["user_id"], TABLET_STAY)
+    audit(r, "tablet_verbunden", ziel=row["username"])
+    return {}
 
 
 # ---------- Gerät: Status und Sicherung ----------
@@ -1703,7 +1747,7 @@ def valid_row(table, kinds, row):
     if "password" in values and not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", values["password"]):
         return False
     if table == "users":
-        return values["admin"] in (0, 1) and values["inviter"] in (-1, 0, 1, 2)
+        return values["admin"] in (0, 1) and values["inviter"] in (-2, -1, 0, 1, 2)
     if table == "settings" and values["key"] == "farben":
         stored = json.loads(values["value"])
         return isinstance(stored, dict) and all(key in COLORS and isinstance(c, str) and re.fullmatch("#[0-9a-f]{6}", c) for key, c in stored.items())
@@ -1833,6 +1877,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/account", api_account, "user"),
     ("POST", r"/api/invite/check", api_invite_check, "all"),
     ("POST", r"/api/invite/accept", api_invite_accept, "all"),
+    ("POST", r"/api/tablet/connect", api_tablet_connect, "all"),
     ("POST", r"/api/request/check", api_request_check, "all"),
     ("POST", r"/api/request", api_request, "all"),
     ("POST", r"/api/watch", api_watch, "all"),
@@ -1873,6 +1918,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("DELETE", r"/api/admin/request-key", api_request_key_off, "admin"),
     ("POST", r"/api/admin/requests/([0-9]{1,15})/approve", api_request_approve, "inviter"),
     ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "inviter"),
+    ("POST", r"/api/admin/tablets", api_tablet_create, "admin"),
     ("POST", r"/api/admin/invites", api_invite_create, "inviter"),
     ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "inviter"),
     ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
@@ -1881,6 +1927,9 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/admin/users/([0-9]{1,15})/logout", api_user_logout, "admin"),
     ("POST", r"/api/admin/users/([0-9]{1,15})/reset", api_user_reset, "admin"),
 )]
+
+# Mehr als das darf ein Wandtablet nicht schreiben, auch nicht sich abmelden
+TABLET_WRITES = (api_player_create, api_game_create, api_game_save)
 
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -1922,8 +1971,8 @@ class Handler(BaseHTTPRequestHandler):
         self.cookie = (f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax"
                        + ("; Secure" if https else ""))
 
-    def start_session(self, con, user_id):
-        token, idle = secrets.token_urlsafe(32), STAY if self.data.get("stay") in (True, "on") else SHORT
+    def start_session(self, con, user_id, idle=None):
+        token, idle = secrets.token_urlsafe(32), idle or (STAY if self.data.get("stay") in (True, "on") else SHORT)
         con.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
         con.execute("INSERT INTO sessions(token, user_id, expires, idle) VALUES(?,?,?,?)",
                     (token_hash(token), user_id, int(time.time()) + idle, idle))
@@ -1983,6 +2032,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(401, "Bitte zuerst anmelden.")
             if role == "player" and role_of(self.user) == "viewer":
                 raise ApiError(403, "Als Zuschauer kannst du nur zusehen. Zum Mitspielen gibt dir ein Admin eine andere Rolle.")
+            if role != "all" and method != "GET" and role_of(self.user) == "tablet" and func not in TABLET_WRITES:
+                raise ApiError(403, "Das geht am Wandtablet nicht. Bitte dafür das eigene Handy nehmen.")
             if role == "host" and not may_watch_link(self.user):
                 raise ApiError(403, "Den Zuschauer-Link darfst du nicht verwalten. Das Recht dazu gibt dir ein Admin.")
             if role == "admin" and not self.user["admin"]:

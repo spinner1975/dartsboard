@@ -156,7 +156,7 @@ def run(env):
 
     save = lambda rev, events, status="open", result=None: call(
         "PUT", f"games/{game}", {"rev": rev, "events": events, "status": status, "result": result or {}}, admin)
-    expect("Würfe speichern", save(1, ["T20", "S5", "M", "=60"])[1], {"rev": 2})
+    expect("Würfe speichern", save(1, ["T20", "S5", "M", "=60"])[1], {"rev": 2, "mine": True})
     status, res, _ = save(1, ["T1"])
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
     for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}):
@@ -535,6 +535,46 @@ def run(env):
     expect("Admin sieht offene Anmeldungen", logins(), 1)
     expect("Überall abmelden nur durch Admin", [call("POST", f"admin/users/{who}/logout", {}, by)[0] for who, by in ((admin_id, own), (nora_id, None), (admin_id, admin))], [403, 401, 400])
     expect("Admin meldet Benutzer überall ab", (call("POST", f"admin/users/{nora_id}/logout", {}, admin)[1], call("GET", "games", cookie=own)[0], logins()), ({"count": 1}, 401, 0))
+
+    # Wandtablet: ein Gerät ohne Passwort, an dem alle spielen
+    expect("Tablet anlegen nur durch Admin", [call("POST", "admin/tablets", {"name": "Scheibe 1"}, who)[0] for who in (None, login())], [401, 403])
+    link = call("POST", "admin/tablets", {"name": "Scheibe 1"}, admin)[1]
+    key1 = link["path"].split("#tablet=")[1]
+    expect("Tablet-Link setzt kein Passwort", (call("POST", "invite/check", {"token": key1})[0], call("POST", "invite/accept", {"token": key1, "password": "Kuchen Regen Tor 7"})[0]), (404, 404))
+    other = token(call("POST", f"admin/users/{nora_id}/reset", {}, admin)[1]["path"])
+    expect("Anderer Link verbindet kein Tablet", call("POST", "tablet/connect", {"token": other})[0], 404)
+    status, _, tablet = call("POST", "tablet/connect", {"token": key1})
+    expect("Tablet verbunden, Link gilt nur einmal", (status, call("POST", "tablet/connect", {"token": key1})[0], hours(tablet)), (200, 404, 87600))
+    state = call("GET", "state", cookie=tablet)[1]
+    expect("Tablet ist kein Spieler und kein Admin", [state["user"][k] for k in ("tablet", "player", "admin", "inviter", "host", "viewer")] + [any(p["name"] == "Scheibe 1" for p in state["players"])], [True, None, False, False, False, False, False])
+    tablet_id = state["user"]["id"]
+    guest = call("POST", "players", {"name": "Tabletgast"}, tablet)
+    guest_id = guest[1]["id"]
+    expect("Gast anlegen, aber nicht ändern oder löschen", (guest[0], [p["mine"] for p in guest[1]["players"] if p["id"] == guest_id], call("PUT", f"players/{guest_id}", {"name": "Weg"}, tablet)[0], call("DELETE", f"players/{guest_id}", cookie=tablet)[0]), (200, [False], 403, 403))
+    expect("Am Tablet gesperrt", [call(m, p, d, tablet)[0] for m, p, d in (
+        ("GET", "admin", None), ("GET", "admin/device", None), ("POST", "admin/invites", {"name": "Y"}), ("POST", "admin/tablets", {"name": "Y"}), ("POST", "logout", {}), ("POST", "logout/others", {}),
+        ("POST", "account", {"name": "Y", "username": "ypsilon"}), ("POST", "tournaments", {}), ("PUT", f"players/{guest_id}/photo", {}), ("POST", "admin/watch-key", {}))], [403] * 10)
+    config = {"players": [guest_id], "start": 301, "in": "single", "out": "double"}
+    new_game = lambda who: call("POST", "games", {"mode": "x01", "config": config}, who)[1]["id"]
+    save = lambda game, stand, who=tablet: call("PUT", f"games/{game}", {"rev": call("GET", f"games/{game}", cookie=who)[1]["rev"], "events": [], "status": stand}, who)
+    own_game, foreign_game = new_game(tablet), new_game(admin)
+    flags = lambda game: [call("GET", f"games/{game}", cookie=tablet)[1][k] for k in ("mine", "deletable")]
+    expect("Eigenes Spiel: abbrechen ja, löschen nein", (flags(own_game), call("DELETE", f"games/{own_game}", cookie=tablet)[0]), ([True, False], 403))
+    expect("Fremdes Spiel: mitschreiben ja, abbrechen nein", (flags(foreign_game), save(foreign_game, "open")[0], save(foreign_game, "aborted")[0]), ([False, False], 200, 403))
+    expect("Beendetes Spiel kurz korrigierbar", (save(foreign_game, "done")[1]["mine"], save(foreign_game, "aborted")[0], save(foreign_game, "open")[0], save(foreign_game, "done")[0]), (True, 403, 200, 200))
+    expect("Eigenes abbrechen und wieder öffnen", [save(own_game, s)[0] for s in ("aborted", "open", "done")], [200] * 3)
+    sql("UPDATE games SET updated = updated - 601 WHERE id IN (?,?)", own_game, foreign_game)
+    expect("Nach 10 Minuten gesperrt, auch das eigene", [(flags(g), save(g, "open")[0], save(g, "aborted")[0]) for g in (own_game, foreign_game)], [([False, False], 403, 403)] * 2)
+    expect("Admin darf weiterhin", save(own_game, "open", admin)[0], 200)
+    entry = lambda: next(u for u in call("GET", "admin", cookie=admin)[1]["users"] if u["id"] == tablet_id)
+    expect("Rolle bleibt, Tablet-Rolle nicht vergebbar", (call("PUT", f"admin/users/{tablet_id}", {"role": "admin"}, admin)[0], call("PUT", f"admin/users/{nora_id}", {"role": "tablet"}, admin)[0], call("POST", "admin/invites", {"name": "Y", "role": "tablet"}, admin)[0], entry()["role"]), (400, 400, 400, "tablet"))
+    key2 = call("POST", f"admin/users/{tablet_id}/reset", {}, admin)[1]["path"].split("#tablet=")[1]
+    second = call("POST", "tablet/connect", {"token": key2})[2]
+    expect("Neu verbinden löst das alte Gerät ab", (call("GET", "games", cookie=tablet)[0], call("GET", "games", cookie=second)[0], entry()["logins"]), (401, 200, 1))
+    call("POST", f"admin/users/{tablet_id}/logout", {}, admin)
+    expect("Tablet abmelden", (call("GET", "games", cookie=second)[0], entry()["logins"]), (401, 0))
+    for path in (f"admin/users/{tablet_id}", f"games/{own_game}", f"games/{foreign_game}", f"players/{guest_id}"):
+        expect(f"Aufräumen {path.split('/')[0]}", call("DELETE", path, cookie=admin)[0], 200)
 
     # Gerät und Sicherung nur für Admins
     expect("Gerät und Sicherung nur für Admins", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, who)[0] for m, p in (("GET", "device"), ("POST", "backup")) for who in (nora, None)], [401] * 4)

@@ -490,3 +490,16 @@ html:has(.watch) { font-size: clamp(16px, 1.15vw, 40px); }
   .screen .bar { background: none; color: var(--ink); padding: 0 1rem; } .screen .bar > :not(.net) { display: none; }
   .screen { cursor: none; }
 }
+
+/* Wandtablet */
+.starts.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.starts.three .mode { border: 3px solid transparent; justify-items: center; background: var(--panel); color: var(--ink); min-height: 6rem; padding: .6rem .3rem; }
+.starts.three strong { font-size: clamp(1.9rem, 8vw, 4.2rem); }
+.starts.three [aria-pressed="true"] { background: var(--field); color: var(--on-field); border-color: var(--link); }
+.crew { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: .6rem; }
+.face { display: flex; align-items: center; gap: .6rem; min-height: 4.2rem; padding: .5rem .9rem; border: 2px solid var(--line); border-radius: .8rem; background: var(--key); font-size: 1.2rem; font-weight: 600; text-align: left; }
+.face span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.face b { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--on-field); color: var(--field); }
+.face[aria-pressed="true"] { background: var(--field); border-color: var(--field); color: var(--on-field); }
+.crew .btn { min-height: 4.2rem; }
+.rest { position: fixed; inset: 0; z-index: 50; padding: 1.5rem; border: 0; background: var(--ground); color: var(--ink); text-align: left; font-weight: inherit; overflow: hidden; display: grid; align-content: center; }
