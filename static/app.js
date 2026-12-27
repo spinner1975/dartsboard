@@ -80,9 +80,9 @@ function dialog(title, ...body) {
   el.showModal();
   return el;
 }
-function confirmDialog(title, text, action, fn) {
+function confirmDialog(title, text, action, fn, cls = 'danger') {
   const el = dialog(title, h('p', {}, text), h('div', { class: 'actions' },
-    button('Abbrechen', () => el.close()), button(action, attempt(async () => { await fn(); el.close(); }), 'danger')));
+    button('Abbrechen', () => el.close()), button(action, attempt(async () => { await fn(); el.close(); }), cls)));
 }
 function field(label, props, hint) {
   const id = 'f' + Math.random().toString(36).slice(2);
@@ -147,7 +147,7 @@ const gameKind = g => (g.mode === 'x01' ? String(g.config.start) : g.mode === 'c
 /** Hat der angemeldete Benutzer den Haken für diese Funktion? Entscheiden tut immer der Server. */
 const can = right => !!user && user.rights.includes(right);
 const mayManage = () => ['invite', 'visits', 'watch'].some(can);
-const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board ? `, ${g.board_name || `Scheibe ${g.board}`}` : '');
+const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board_name ? `, ${g.board_name}` : g.board ? `, Scheibe ${g.board}` : '');
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 
 // ---------- Seitenaufbau ----------
@@ -396,9 +396,7 @@ function viewTablet() {
   const running = h('section'), cups = h('section'), crew = h('div', { class: 'crew' }), rule = h('p', { class: 'quiet' });
   const start = button('Spiel starten', attempt(async () => {
     const x01 = kind !== 'cricket';
-    const { id } = await api('POST', 'games', { mode: x01 ? 'x01' : 'cricket', config: x01 ? { start: +kind, in: 'single', out: 'double', players: ids } : { numbers: Darts.CRICKET, random: false, players: ids } });
-    remember(ids);
-    go('#spiel/' + id);
+    await startGame({ mode: x01 ? 'x01' : 'cricket', config: x01 ? { start: +kind, in: 'single', out: 'double', players: ids } : { numbers: Darts.CRICKET, random: false, players: ids } }, id => { remember(ids); go('#spiel/' + id); });
   }), 'primary wide');
   const games = h('div', { class: 'starts three' });
   function draw() {
@@ -602,6 +600,14 @@ function lineup(get, on, mark = () => '') {
 
 // ---------- Neues Spiel ----------
 
+/** Spiel anlegen. Wirft jemand davon gerade woanders, wird vorher gefragt. */
+async function startGame(body, then) {
+  const create = async ask => { const { id } = await api('POST', 'games', { ...body, ...(ask ? { ask } : {}) }); await then(id); };
+  try { await create(true); } catch (e) {
+    if (!e.data || !e.data.busy) throw e;
+    confirmDialog('Trotzdem starten?', e.message, 'Trotzdem starten', () => create(false), 'primary');
+  }
+}
 /** Spieler nachladen, die ein anderes Gerät inzwischen angelegt hat. */
 async function meet(ids) {
   if (ids.every(id => players.some(p => p.id === id))) return;
@@ -709,10 +715,11 @@ function viewSetup(preset) {
     const { numbers, random, fox, ...keep } = c;
     store.set('config-' + mode, keep);
     store.set('lineup', ids);
-    remember(ids);
-    const { id } = await api('POST', 'games', { mode, config: { ...c, players: ids }, ...(writers ? { writers: writers.value() } : {}) });
-    if (place) await sendGame(id, place).catch(e => toast(`${e.message} Das Spiel ist hier geöffnet.`, true));
-    go('#spiel/' + id);
+    await startGame({ mode, config: { ...c, players: ids }, ...(writers ? { writers: writers.value() } : {}) }, async id => {
+      remember(ids);
+      if (place) await sendGame(id, place).catch(e => toast(`${e.message} Das Spiel ist hier geöffnet.`, true));
+      go('#spiel/' + id);
+    });
   });
   page('#', mode === 'x01' ? 'Neues Spiel' : MODES[mode], h('div', { class: 'setup' },
     h('section', {}, options, places, writers && writers.el),
@@ -758,7 +765,7 @@ async function viewGame(id) {
     try {
       const rev = g.rev;
       let next = await api('GET', `games/${id}?rev=${rev}`);
-      if (next.same && next.writes !== g.writes) next = await api('GET', 'games/' + id); // Erlaubnis bekommen oder verloren
+      if (next.same && (next.writes !== g.writes || next.board_name !== g.board_name)) next = await api('GET', 'games/' + id); // Erlaubnis geändert oder an ein Wandtablet geschickt
       if (!next.same) await meet(crewOf(next));
       if (alive && !next.same && !saving && !dirty && g.rev === rev) { g = next; spots.clear(); if (!ended()) refresh(); }
     } catch (e) { if (alive && e.status === 404) gone(e); /* sonst nächster Versuch in 3 Sekunden */ }
@@ -1030,8 +1037,7 @@ async function viewGame(id) {
         const config = { ...g.config, players: [...game.order.slice(1), game.order[0]] };
         if (config.random) config.numbers = Darts.randomCricket();
         const { people } = user.tablet ? { people: [] } : await api('GET', 'writers'), kept = g.writers || [];
-        const next = await api('POST', 'games', { mode: g.mode, config, writers: kept === 'players' ? kept : kept.filter(x => people.some(p => p.id === x)) });
-        go('#spiel/' + next.id);
+        await startGame({ mode: g.mode, config, writers: kept === 'players' ? kept : kept.filter(x => people.some(p => p.id === x)) }, next => go('#spiel/' + next));
       }), game.canPlayOn() ? 'wide' : 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
   }
   /** Nach einem Turnierspiel: nächstes Leg derselben Paarung oder zurück zum Plan. */
@@ -1391,8 +1397,7 @@ const matchAt = (p, nr) => (p.boards.length ? (p.boards.find(b => b.nr === nr) |
 async function startMatch(t, m, board = m.board) {
   const config = { ...t.config, players: Tournament.throwing(t, m) };
   if (config.random) config.numbers = Darts.randomCricket();
-  const { id } = await api('POST', 'games', { mode: t.mode, config, tournament: t.id, match: m.key, ...(t.boards > 1 ? { board } : {}) });
-  go('#spiel/' + id);
+  await startGame({ mode: t.mode, config, tournament: t.id, match: m.key, ...(t.boards > 1 ? { board } : {}) }, id => go('#spiel/' + id));
 }
 
 async function viewTournaments() {

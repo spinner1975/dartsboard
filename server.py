@@ -56,6 +56,7 @@ RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arb
 STAY = 30 * 86400
 SHORT = 4 * 3600
 TABLET_STAY = 3650 * 86400  # ein Wandtablet bleibt verbunden, bis es ein Admin abmeldet
+STILL_PLAYING = 1800  # so lange nach dem letzten Eintrag gilt ein offenes Spiel noch als laufend
 TABLET_FIX = 600  # so lange lässt sich dort ein beendetes Spiel korrigieren
 INVITE_DAYS = 7
 RESET_DAYS = 2
@@ -1261,7 +1262,9 @@ def ensure_players(con, ids):
         raise ApiError(409, "Einer der Spieler wurde inzwischen gelöscht. Bitte die Seite neu laden.")
 
 
-GAMES = ("SELECT g.*, t.name AS tournament_name, (SELECT u.name FROM json_each(t.tablets) j JOIN users u ON u.id = j.value WHERE j.key = g.board - 1) AS board_name, "
+# board_name: im Turnier das mit der Scheibe verknüpfte Wandtablet, sonst das, an dem das Spiel gestartet oder an das es geschickt wurde
+GAMES = ("SELECT g.*, t.name AS tournament_name, CASE WHEN t.id IS NULL THEN (SELECT name FROM users WHERE admin = 0 AND inviter = -2 AND id = coalesce(g.tablet, g.created_by)) "
+         "ELSE (SELECT u.name FROM json_each(t.tablets) j JOIN users u ON u.id = j.value WHERE j.key = coalesce(g.board, 1) - 1) END AS board_name, "
          "t.id AS cup, t.created_by AS cup_by, t.writers AS cup_writers, t.tablets AS cup_tablets, (SELECT name FROM users WHERE id = CASE WHEN t.id IS NULL THEN g.created_by ELSE t.created_by END) AS owner "
          "FROM games g LEFT JOIN tournaments t ON t.id = g.tournament ")
 
@@ -1389,6 +1392,20 @@ def api_games(r):
             "more": len(done) > 30}
 
 
+def ask_if_busy(con, ids):
+    """Rückfrage, wenn jemand gerade in einem anderen Spiel wirft. Keine Sperre: Ein vergessenes Spiel soll niemanden aufhalten."""
+    names, found, seen = {p["id"]: p["name"] for p in con.execute("SELECT id, name FROM players")}, [], set()
+    for g in con.execute(GAMES + "WHERE g.status = 'open' AND g.updated > ? ORDER BY g.updated DESC", (time.time() - STILL_PLAYING,)):
+        here = [p for p in ids if p not in seen and p in game_players(json.loads(g["config"]), json.loads(g["events"]))]
+        seen.update(here)
+        if here:
+            who = [names[p] for p in here]
+            place = f"an „{g['board_name']}“" if g["board_name"] else f"an Scheibe {g['board']}" if g["board"] else "in einem anderen Spiel"
+            found.append(f"{' und '.join([', '.join(who[:-1]), who[-1]] if who[1:] else who)} {'werfen' if who[1:] else 'wirft'} gerade {place}.")
+    if found:
+        raise ApiError(409, " ".join(found), busy=True)
+
+
 def api_game_create(r):
     mode = r.data.get("mode")
     config = check_config(mode, r.data.get("config"))
@@ -1426,6 +1443,8 @@ def api_game_create(r):
             match = None
             if "games" not in rights_of(r.user):
                 raise ApiError(403, RIGHTS["games"])
+        if r.data.get("ask") is True:
+            ask_if_busy(con, config["players"])
         writers = wanted_writers(con, r) if tournament is None and role_of(r.user) != "tablet" else "[]"
         new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match, board, writers) VALUES(?,?,?,?,?,?,?,?,?)",
                           (mode, json.dumps(config), r.user["id"], now, now, tournament, match, board, writers)).lastrowid
@@ -1436,7 +1455,7 @@ def api_game_get(r):
     with database() as con:
         g = find_game(con, r)
     if r.query.get("rev") == str(g["rev"]):
-        return {"rev": g["rev"], "same": True, "writes": may_change(g, r.user)}
+        return {"rev": g["rev"], "same": True, "writes": may_change(g, r.user), "board_name": g["board_name"]}
     return game_out(g, r.user)
 
 
