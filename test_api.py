@@ -573,19 +573,32 @@ def run(env):
     expect("Umbenannt, Tablet bleibt verbunden", (rename(tablet_id, "Scheibe links"), entry()["name"], call("GET", "state", cookie=tablet)[1]["user"]["name"]), (200, "Scheibe links", "Scheibe links"))
     put_board = lambda user_id, nr, who=admin: call("PUT", f"admin/users/{user_id}", {"board": nr}, who)[0]
     cups = lambda: call("GET", "tablet/cups", cookie=tablet)[1]
-    expect("Ohne feste Scheibe kein Turnier am Tablet", (cups()["board"], cups()["tournaments"]), (None, []))
+    expect("Ohne Verknüpfung kein Turnier am Tablet", cups()["tournaments"], [])
     expect("Scheibe nur durch Admin, nur für Tablets, nur 1 bis 8", (put_board(tablet_id, 1, tablet), put_board(tablet_id, 1, None), put_board(nora_id, 1), [put_board(tablet_id, x) for x in (0, 9, "1", True, 1.5)]), (403, 401, 400, [400] * 5))
-    expect("Scheibe setzen", (put_board(tablet_id, 2), entry()["board"], call("GET", "state", cookie=tablet)[1]["user"]["board"], cups()["board"]), (200, 2, 2, 2))
+    expect("Scheibe setzen", (put_board(tablet_id, 2), entry()["board"], [t["board"] for t in call("GET", "tablets", cookie=admin)[1]["tablets"] if t["id"] == tablet_id]), (200, 2, [2]))
     expect("Jede Scheibe nur einmal", (call("POST", "admin/tablets", {"name": "Zweites", "board": 2}, admin)[0], [u["name"] for u in call("GET", "admin", cookie=admin)[1]["users"] if u["name"] == "Zweites"]), (409, []))
     pair = [call("POST", "players", {"name": n}, admin)[1]["id"] for n in ("Cupa", "Cupb")]
-    cup = lambda n: call("POST", "tournaments", {"name": f"Cup {n}", "kind": "ko", "mode": "x01", "config": {"start": 301, "in": "single", "out": "double"}, "legs": 1, "boards": n, "players": pair}, admin)[1]["id"]
-    one, two, three = cup(1), cup(2), cup(3)
+    make = lambda n, links: call("POST", "tournaments", {"name": f"Cup {n}", "kind": "ko", "mode": "x01", "config": {"start": 301, "in": "single", "out": "double"}, "legs": 1, "boards": n, "tablets": links, "players": pair}, admin)
+    cup = lambda n, links: make(n, links)[1]["id"]
+    expect("Verknüpfung geprüft", [make(2, x)[0] for x in ("x", [None] * 3, [tablet_id] * 2, [nora_id], [99999999], ["1"], [True])], [400] * 7)
+    one, two, three = cup(1, []), cup(2, [None, tablet_id]), cup(3, [tablet_id])
+    link_of = lambda x, who=admin: [t and t["name"] for t in call("GET", f"tournaments/{x}", cookie=who)[1]["tablets"]]
+    expect("Name je Scheibe", (link_of(one), link_of(two), link_of(three)), ([None], [None, "Scheibe links"], ["Scheibe links", None, None]))
+    at_two = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": pair}, "tournament": two, "match": "k0-0", "board": 2}, admin)[1]["id"]
+    game_board = lambda: [call("GET", f"games/{at_two}", cookie=admin)[1][k] for k in ("board", "board_name")]
+    expect("Spiel nennt das Tablet", game_board(), [2, "Scheibe links"])
+    relink = lambda n, links, who=admin: call("PUT", f"tournaments/{two}/boards", {"boards": n, **({} if links is None else {"tablets": links})}, who)[0]
+    expect("Verknüpfung ändern nur Ersteller oder Admin", (relink(2, [], login()), relink(2, [], tablet), link_of(two)), (403, 403, [None, "Scheibe links"]))
+    expect("Nur Scheiben ändern behält die Tablets", (relink(4, None), link_of(two)), (200, [None, "Scheibe links", None, None]))
+    expect("Verknüpfung lösen", (relink(2, []), link_of(two), game_board()), (200, [None, None], [2, None]))
+    relink(2, [None, tablet_id])
+    call("DELETE", f"games/{at_two}", cookie=admin)
     listed = lambda: [t["id"] for t in cups()["tournaments"] if t["id"] in (one, two, three)]
-    expect("Turniere mit dieser Scheibe, neuestes zuerst", listed(), [three, two])
+    expect("Verknüpfte Turniere, neuestes zuerst", listed(), [three, two])
     sql("UPDATE tournaments SET created = created - 50000 WHERE id = ?", three)
     expect("Turniere von früher lösen nichts aus", listed(), [two])
     expect("Ohne Anmeldung keine Turniere", call("GET", "tablet/cups")[0], 401)
-    expect("Scheibe wieder lösen", (put_board(tablet_id, None), entry()["board"], listed()), (200, None, []))
+    expect("Nummer wieder lösen, Verknüpfung bleibt", (put_board(tablet_id, None), entry()["board"], listed()), (200, None, [two]))
     for path in (*(f"tournaments/{x}" for x in (one, two, three)), *(f"players/{x}" for x in pair)):
         call("DELETE", path, cookie=admin)
     send = lambda game, to, who=admin: call("POST", f"games/{game}/tablet", {"tablet": to}, who)[0]

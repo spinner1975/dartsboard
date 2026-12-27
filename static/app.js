@@ -144,7 +144,7 @@ function outcome(g, winners) {
   return names.length > 1 ? `Unentschieden: ${names.join(' und ')}` : `${names[0]} ${g.config.teams ? 'gewinnen' : 'gewinnt'}`;
 }
 const gameKind = g => (g.mode === 'x01' ? String(g.config.start) : g.mode === 'cricket' && g.config.random ? 'Cricket mit Zufallszahlen' : MODES[g.mode]);
-const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board ? `, Scheibe ${g.board}` : '');
+const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board ? `, ${g.board_name || `Scheibe ${g.board}`}` : '');
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 
 // ---------- Seitenaufbau ----------
@@ -476,7 +476,6 @@ async function tabletCup() {
   try { data = await api('GET', 'tablet/cups' + (playing() && !rest ? '?spiel=' + location.hash.slice(7) : '')); } catch { return; }
   if (!user || !user.tablet) return;
   user.name = data.name;
-  user.board = data.board;
   if (data.open && (rest || !playing() && !document.querySelector('dialog') && Date.now() - touched > 5000)) {
     if (rest) rest.remove();
     rest = null;
@@ -487,7 +486,7 @@ async function tabletCup() {
   const [t, p] = data.tournaments.map(c => [c, Tournament.plan(c)]).find(([, x]) => !x.done) || [];
   cupNow = t ? t.id : null;
   if (!t) return;
-  const m = matchAt(p, user.board), key = [t.id, user.board, m && [m.key, m.open, ...m.legs]].join(), hash = '#scheibe/' + t.id;
+  const nr = ownBoard(t), m = matchAt(p, nr), key = [t.id, nr, m && [m.key, m.open, ...m.legs]].join(), hash = '#scheibe/' + t.id;
   if (rest) { // aufwecken nur, wenn es an der Scheibe etwas Neues gibt
     if (!m || key === cupKey || location.hash === '#spiel/' + m.open) return;
     rest.remove();
@@ -998,7 +997,7 @@ async function viewGame(id) {
       // Am Tablet neben der Scheibe geht es ohne Umweg über den Plan mit der nächsten Paarung weiter
       const slot = m.winner && Tournament.plan(t).boards.find(b => b.nr === g.board), next = slot && slot.match;
       if (m.winner) box.replaceChildren(h('p', {}, h('strong', {}, `${m.name}: ${standing}`)),
-        ...(next && !next.open ? [h('p', {}, `Als Nächstes an Scheibe ${slot.nr}: ${cupName(t, next.a)} gegen ${cupName(t, next.b)}`), button('Nächstes Spiel starten', attempt(() => startMatch(t, next)), 'primary wide')] : []), toPlan(next && !next.open ? 'wide' : 'primary wide'));
+        ...(next && !next.open ? [h('p', {}, `Als Nächstes an ${boardName(t, slot.nr)}: ${cupName(t, next.a)} gegen ${cupName(t, next.b)}`), button('Nächstes Spiel starten', attempt(() => startMatch(t, next)), 'primary wide')] : []), toPlan(next && !next.open ? 'wide' : 'primary wide'));
       else box.replaceChildren(h('p', {}, h('strong', {}, standing)), button('Nächstes Leg', attempt(() => startMatch(t, m)), 'primary wide'), toPlan('wide'));
     })().catch(() => {});
     return box;
@@ -1324,8 +1323,12 @@ function tournamentCard([t, p]) {
   return h('a', { href: p.done ? '#turnier/' + t.id : cupHref(t.id) }, h('strong', {}, t.name), h('span', {}, `${KINDS[t.kind]}, ${gameKind(t)}, ${t.doubles ? `${t.players.length / 2} Teams` : `${t.players.length} Spieler`}`),
     h('em', {}, p.done ? winnerText(t, p) : `${played} von ${all} gespielt`));
 }
-/** Ein Wandtablet mit fester Scheibe zeigt nur deren Paarung, alle anderen den ganzen Plan. */
-const cupHref = id => (user.tablet && user.board ? '#scheibe/' : '#turnier/') + id;
+/** Name einer Scheibe: der des verknüpften Wandtablets, sonst die Nummer. */
+const boardName = (t, nr) => (t.tablets[nr - 1] || {}).name || `Scheibe ${nr}`;
+/** Nummer der Scheibe, mit der dieses Wandtablet im Turnier verknüpft ist, sonst 0. */
+const ownBoard = t => t.tablets.findIndex(x => x && x.id === user.id) + 1;
+/** Ein Wandtablet zeigt die Paarung an seiner Scheibe (ohne Verknüpfung landet es dort im Plan), alle anderen den ganzen Plan. */
+const cupHref = id => (user.tablet ? '#scheibe/' : '#turnier/') + id;
 /** Was an einer Scheibe läuft oder als Nächstes kommt. Mit nur einer Scheibe ist es das laufende oder nächste Spiel. */
 const matchAt = (p, nr) => (p.boards.length ? (p.boards.find(b => b.nr === nr) || {}).match : p.running[0] || p.ready.find(m => m.games.length) || p.ready[0]) || null;
 async function startMatch(t, m, board = m.board) {
@@ -1345,11 +1348,42 @@ async function viewTournaments() {
   })();
 }
 
+/** Auswahl, welches Wandtablet an welcher Scheibe hängt. Vorschlag: die Nummern aus der Verwaltung, dann die übrigen der Reihe nach,
+    ohne Tablets, die schon in einem anderen laufenden Turnier stecken. */
+function tabletLinks(count, cup = null) {
+  const el = h('div', { class: 'links' });
+  let tablets = [], away = new Map(), picked = cup ? cup.tablets.map(x => (x ? x.id : null)) : [];
+  const draw = n => {
+    count = n;
+    el.replaceChildren(...(tablets.length ? Array.from({ length: n }, (_, i) => select(`Scheibe ${i + 1}`,
+      [['', 'Kein Tablet'], ...tablets.map(t => [t.id, t.name + (away.has(t.id) ? ` (in „${away.get(t.id)}“)` : '')])], picked[i] ?? '', v => {
+        const id = +v || null, other = id ? picked.indexOf(id) : -1;
+        if (other >= 0) picked[other] = picked[i] ?? null; // schon an einer anderen Scheibe: tauschen
+        picked[i] = id;
+        draw(count);
+      })) : []));
+  };
+  (async () => {
+    const [list, { tournaments }] = await Promise.all([loadTablets(), api('GET', 'tournaments')]);
+    for (const t of tournaments) {
+      if (cup && t.id === cup.id || t.created < Date.now() / 1000 - 12 * 3600 || Tournament.plan(t).done) continue;
+      for (const x of t.tablets) if (x) away.set(x.id, t.name);
+    }
+    tablets = list;
+    const free = list.filter(t => !away.has(t.id) && !picked.includes(t.id));
+    for (let i = picked.length; i < BOARDS.length; i++) picked[i] = (free.find(t => t.board === i + 1) || {}).id || null;
+    const rest = free.filter(t => !picked.includes(t.id));
+    for (let i = cup ? cup.tablets.length : 0; i < BOARDS.length; i++) if (!picked[i] && rest.length) picked[i] = rest.shift().id;
+    draw(count);
+  })().catch(() => {});
+  return { el, draw, value: () => Array.from({ length: count }, (_, i) => picked[i] ?? null) };
+}
 function viewTournamentSetup() {
   const c = { kind: 'ko', doubles: false, game: '501', in: 'single', out: 'double', legs: 2, boards: 1, third: true, ...store.get('config-cup', {}) };
   let ids = store.get('lineup', []).filter(id => players.some(p => p.id === id));
   const options = h('div', { class: 'options' }), note = h('p', { class: 'quiet' });
   const name = h('input', { id: 'cup-name', maxlength: 60, value: `Turnier ${new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}` });
+  const links = tabletLinks(c.boards);
   function drawOptions() {
     options.replaceChildren(...[h('div', { class: 'field' }, h('label', { for: 'cup-name' }, 'Name'), name),
       choice('Turnierart', Object.entries(KINDS), c.kind, v => { c.kind = v; drawOptions(); }),
@@ -1358,7 +1392,7 @@ function viewTournamentSetup() {
       +c.game && choice('Ausmachen', [['double', 'Doppel'], ['master', 'Doppel oder Triple'], ['single', 'Beliebig']], c.out, v => { c.out = v; }),
       +c.game && choice('Anfangen', [['single', 'Beliebig'], ['double', 'Mit Doppel']], c.in, v => { c.in = v; }),
       choice('Gewinnlegs pro Spiel', [1, 2, 3, 4, 5].map(n => [n, n]), c.legs, v => { c.legs = v; }),
-      choice('Scheiben', BOARDS, c.boards, v => { c.boards = v; }),
+      choice('Scheiben', BOARDS, c.boards, v => { c.boards = v; links.draw(v); }), links.el,
       c.kind === 'ko' && choice('Spiel um Platz 3', [[true, 'Ja'], [false, 'Nein']], c.third, v => { c.third = v; })].filter(Boolean));
     explain();
   }
@@ -1380,7 +1414,7 @@ function viewTournamentSetup() {
   const begin = attempt(async () => {
     const mode = +c.game ? 'x01' : 'cricket';
     const config = mode === 'x01' ? { start: +c.game, in: c.in, out: c.out } : { random: c.game === 'zufall', numbers: Darts.CRICKET };
-    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, boards: c.boards, third: c.third, doubles: c.doubles, players: ids });
+    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, boards: c.boards, tablets: links.value(), third: c.third, doubles: c.doubles, players: ids });
     store.set('config-cup', c);
     store.set('lineup', ids);
     go('#turnier/' + id);
@@ -1398,7 +1432,7 @@ const cupText = t => `${KINDS[t.kind]}${t.doubles ? ' im Doppel' : ''}, ${gameKi
 const champion = (t, p) => p.winners.length > 0 && h('div', { class: 'champion' }, h('strong', {}, winnerText(t, p)), t.kind === 'ko' && h('span', {}, p.places.slice(1).map(([n, x]) => `${n}. ${cupName(t, x)}`).join(', ')));
 const matchClass = m => 'match' + (m.open && !m.winner ? ' live' : '');
 function matchSides(t, m) {
-  return [t.boards > 1 && m.board && m.open && h('span', { class: 'at' }, `Scheibe ${m.board}`), ...[m.a, m.b].map((p, i) =>
+  return [t.boards > 1 && m.board && m.open && h('span', { class: 'at' }, boardName(t, m.board)), ...[m.a, m.b].map((p, i) =>
     h('span', { class: 'side' + (m.winner && m.winner === p ? ' won' : '') }, h('span', {}, p ? cupName(t, p) : m.bye ? 'Freilos' : 'Noch offen'),
       h('b', {}, m.bye || !p || !m.a || !m.b ? '' : m.walkover ? (m.winner === p ? 'kampflos' : '') : m.legs[i])))];
 }
@@ -1455,21 +1489,22 @@ function certificates(t, p) {
 }
 /** Wandtablet im Turnier: die Paarung an seiner Scheibe, groß und mit Startknopf. Startet sie ein anderes Gerät, geht es von selbst ins Spiel. */
 async function viewBoard(id) {
-  if (!user.tablet || !user.board) { go('#turnier/' + id); return; }
+  if (!user.tablet) { go('#turnier/' + id); return; }
   const hash = '#scheibe/' + id;
   let shown = '';
   page('#turniere', '', loading());
   const load = async () => {
     const t = await api('GET', 'tournaments/' + id);
     if (location.hash !== hash) return;
-    if (user.board > t.boards) { go('#turnier/' + id); return; }
-    const p = Tournament.plan(t), m = matchAt(p, user.board), key = JSON.stringify([t, user.board]);
+    const nr = ownBoard(t);
+    if (!nr) { go('#turnier/' + id); return; }
+    const p = Tournament.plan(t), m = matchAt(p, nr), key = JSON.stringify(t);
     if (m && m.open && m.open !== seenGame) { go('#spiel/' + m.open); return; }
     if (key === shown) return;
     shown = key;
     const after = p.ready.filter(x => x !== m && !x.board).slice(0, 4), played = m && m.legs[0] + m.legs[1] > 0, more = p.matches.some(x => !x.winner && !x.open);
     if (p.done) touched = Date.now(); // den Sieger noch eine Weile stehen lassen, dann kommt die Pause
-    page('#turniere', '', h('div', { class: 'at-board' }, h('p', { class: 'quiet' }, `${t.name}, Scheibe ${user.board}`),
+    page('#turniere', '', h('div', { class: 'at-board' }, h('p', { class: 'quiet' }, `${t.name}, ${boardName(t, nr)}`),
       p.done ? champion(t, p) : m ? [h('h1', {}, cupName(t, m.a), h('small', {}, 'gegen'), cupName(t, m.b)), h('p', {}, m.name + (played ? `, Stand ${m.legs.join(' : ')}` : '')),
         button(m.open ? 'Weiterspielen' : played ? 'Nächstes Leg starten' : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary wide')]
         : more ? [h('h1', {}, 'Gleich geht es weiter'), h('p', {}, 'Für diese Scheibe ist gerade keine Paarung bereit. Die nächste erscheint hier von selbst.')]
@@ -1501,24 +1536,25 @@ async function viewTournament(id) {
     if (m.winner) return null;
     if (user.viewer) return m.open && button('Zuschauen', () => go('#'), 'primary');
     if (m.open || t.boards < 2 || m.games.length && m.board) {
-      return button(m.open ? 'Weiterspielen' : m.board ? `Auf Scheibe ${m.board} weiterspielen` : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary');
+      return button(m.open ? 'Weiterspielen' : m.board ? `An ${boardName(t, m.board)} weiterspielen` : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary');
     }
     const p = Tournament.plan(t), busy = [m.a, m.b].filter(x => p.playing.has(x)), free = p.boards.filter(b => !b.busy).map(b => b.nr);
     if (busy.length && !m.games.length) return h('p', { class: 'quiet' }, `${busy.map(who).join(' und ')}: noch in einem anderen Spiel. Danach lässt sich dieses starten.`);
     if (!free.length) return h('p', { class: 'quiet' }, 'Alle Scheiben sind belegt. Sobald eine frei ist, lässt sich dieses Spiel starten.');
     let board = free.includes(m.board) ? m.board : free[0];
-    return [choice('Scheibe', free.map(n => [n, n]), board, v => { board = v; }), button('Spiel starten', attempt(() => startMatch(t, m, board)), 'primary')];
+    return [choice('Scheibe', free.map(n => [n, boardName(t, n)]), board, v => { board = v; }), button('Spiel starten', attempt(() => startMatch(t, m, board)), 'primary')];
   }
   const goOn = () => (user.viewer ? 'Zuschauen' : 'Weiterspielen');
   const versus = m => `${who(m.a)} gegen ${who(m.b)}`, stand = m => m.name + (m.legs[0] + m.legs[1] ? `, ${m.legs.join(' : ')}` : '');
   /** Je Scheibe, was dort läuft oder als Nächstes kommt. */
-  const boardCard = ({ nr, match: m, busy }) => h('li', { class: busy ? 'live' : '' }, h('strong', {}, `Scheibe ${nr}`),
+  const boardCard = ({ nr, match: m, busy }) => h('li', { class: busy ? 'live' : '' }, h('strong', {}, boardName(t, nr)),
     h('span', {}, m ? versus(m) : 'Frei', h('small', {}, m ? stand(m) : 'Gerade ist keine Paarung bereit.')),
     m && (m.open || !user.viewer) && button(m.open ? goOn() : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
   function changeBoards() {
     let n = t.boards;
-    const el = dialog('Scheiben', h('div', { class: 'stack' }, choice('So viele Spiele laufen gleichzeitig', BOARDS, n, v => { n = v; }),
-      button('Speichern', attempt(async () => { t = await api('PUT', `tournaments/${id}/boards`, { boards: n }); shown = JSON.stringify(t); draw(); el.close(); }), 'primary')));
+    const links = tabletLinks(n, t);
+    const el = dialog('Scheiben', h('div', { class: 'stack' }, choice('So viele Spiele laufen gleichzeitig', BOARDS, n, v => { n = v; links.draw(v); }), links.el,
+      button('Speichern', attempt(async () => { t = await api('PUT', `tournaments/${id}/boards`, { boards: n, tablets: links.value() }); shown = JSON.stringify(t); draw(); el.close(); }), 'primary')));
   }
   function details(m) {
     const el = dialog(m.name, h('p', {}, h('strong', {}, `${who(m.a)} ${m.legs[0]} : ${m.legs[1]} ${who(m.b)}`), m.walkover ? `, ${who(m.winner)} ${wins(t)} kampflos` : ''),
@@ -1793,7 +1829,7 @@ function screenSection(data, load) {
 function tabletSection(data, load) {
   const boards = [['', 'Keine feste Scheibe'], ...BOARDS.map(([n]) => [n, `Scheibe ${n}`])];
   const nameField = value => field('Name', { name: 'name', value, maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Scheibe 1' }, 'Steht oben am Tablet und im Pausenbild');
-  const boardHint = () => h('p', { class: 'quiet' }, 'Startet ein Turnier, zeigt das Tablet von selbst die Paarung an seiner Scheibe.');
+  const boardHint = () => h('p', { class: 'quiet' }, 'Beim Anlegen eines Turniers ist das Tablet für diese Scheibe vorgeschlagen. Dort lässt es sich noch ändern.');
   const connect = link => showLink(link, `${link.name} verbinden`, `Scanne den Code mit der Kamera des Tablets und tippe dort auf „Dieses Gerät verbinden“. Er gilt ${link.days} Tage und nur einmal.`);
   return h('section', {}, h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
     h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, (u.board ? `Turnier-Scheibe ${u.board}, ` : 'ohne feste Scheibe, ') + (u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden'))),
@@ -2189,9 +2225,9 @@ function viewWatch(token, screen = false) {
     const p = Tournament.plan(t), many = p.boards.length > 0 && !p.done, next = p.ready.filter(m => !m.games.length && !(many && m.board)).slice(0, 4);
     const free = many ? p.boards.filter(b => b.match && !b.match.open) : []; // was gerade läuft, steht groß daneben
     return h('div', { class: 'live-cup' }, h('h2', { class: 'person' }, t.name), h('p', { class: 'quiet' }, cupText(t)), champion(t, p),
-      free.length > 0 && h('section', {}, h('h2', {}, 'Gleich an den Scheiben'), h('ul', { class: 'boards' }, free.map(({ nr, match: m }) => h('li', {}, h('strong', {}, `Scheibe ${nr}`),
+      free.length > 0 && h('section', {}, h('h2', {}, 'Gleich an den Scheiben'), h('ul', { class: 'boards' }, free.map(({ nr, match: m }) => h('li', {}, h('strong', {}, boardName(t, nr)),
         h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.legs[0] + m.legs[1] ? `, Stand ${m.legs.join(' : ')}` : ''))))))),
-      next.length > 0 && !(screen && many) && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, Scheibe ${m.board}` : ''))))))),
+      next.length > 0 && !(screen && many) && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, ${boardName(t, m.board)}` : ''))))))),
       planSections(t, p, m => h('div', { class: matchClass(m) }, matchSides(t, m))));
   }
   function draw({ games, tournaments, names, recent = [] }) {

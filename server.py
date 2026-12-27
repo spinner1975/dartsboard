@@ -172,6 +172,8 @@ def init_db(path=DB):
     if "last_login" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # aus den noch gültigen Anmeldungen ableiten
         con.execute("ALTER TABLE users ADD COLUMN last_login INTEGER")
         con.execute("UPDATE users SET last_login = (SELECT max(expires) - ? FROM sessions WHERE user_id = users.id)", (90 * 86400,))
+    if "tablets" not in [c[1] for c in con.execute("PRAGMA table_info(tournaments)")]:  # Wandtablet je Scheibe, Liste aus Zugangsnummern und null
+        con.execute("ALTER TABLE tournaments ADD COLUMN tablets TEXT NOT NULL DEFAULT '[]'")
     if "board" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # Scheibe, an der ein Wandtablet hängt
         con.execute("ALTER TABLE users ADD COLUMN board INTEGER")
     if "idle" not in [c[1] for c in con.execute("PRAGMA table_info(sessions)")]:  # vorher galt jede Anmeldung fest 90 Tage
@@ -578,7 +580,7 @@ def api_state(r):
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
         extra = {"app": f"{program_version()}-{club}"} if role_of(u) == "tablet" else {}
         return {**extra, "user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
-                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "board": u["board"], "player": own["id"] if own else None}, "players": list_players(con, u),
+                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "player": own["id"] if own else None}, "players": list_players(con, u),
                 "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
@@ -885,7 +887,7 @@ def api_watch(r):
                            "ORDER BY g.status = 'open' DESC, g.updated DESC LIMIT 40", (now - WATCH_HOURS * 3600, now - WATCH_DONE)).fetchall()
         games, busy = [], set()
         for g in rows:
-            game = {key: g[key] for key in ("id", "mode", "status", "tournament_name", "board")}
+            game = {key: g[key] for key in ("id", "mode", "status", "tournament_name", "board", "board_name")}
             game.update(config=json.loads(g["config"]), events=json.loads(g["events"]))
             ids = set(game_players(game["config"], game["events"]))
             if g["status"] == "done" and ids & busy:
@@ -898,6 +900,7 @@ def api_watch(r):
                              "AND g.updated > ?) ORDER BY id DESC LIMIT 2", (now - WATCH_HOURS * 3600,) * 2).fetchall():
             cups.append(tournament_out(con, t, {"admin": 0, "inviter": -1, "id": None}))
             del cups[-1]["mine"]
+            cups[-1]["tablets"] = [x and {"name": x["name"]} for x in cups[-1]["tablets"]]
             if screen:  # der Sieger bleibt eine halbe Stunde stehen, danach kommt wieder das Pausenbild
                 last = con.execute("SELECT max(updated) FROM games WHERE tournament = ?", (t["id"],)).fetchone()[0] or t["created"]
                 cups[-1]["old"] = last < now - SCREEN_WINNER
@@ -1211,7 +1214,8 @@ def ensure_players(con, ids):
         raise ApiError(409, "Einer der Spieler wurde inzwischen gelöscht. Bitte die Seite neu laden.")
 
 
-GAMES = "SELECT g.*, t.name AS tournament_name FROM games g LEFT JOIN tournaments t ON t.id = g.tournament "
+GAMES = ("SELECT g.*, t.name AS tournament_name, (SELECT u.name FROM json_each(t.tablets) j JOIN users u ON u.id = j.value WHERE j.key = g.board - 1) AS board_name "
+         "FROM games g LEFT JOIN tournaments t ON t.id = g.tournament ")
 
 
 def owns_game(g, user):
@@ -1224,7 +1228,7 @@ def owns_game(g, user):
 
 
 def game_out(g, user, events=True):
-    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board")}
+    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board", "board_name")}
     out["config"], out["result"] = json.loads(g["config"]), json.loads(g["result"])
     out["mine"], out["deletable"] = owns_game(g, user), may_edit(user, g["created_by"])
     if events:
@@ -1384,6 +1388,9 @@ def tournament_out(con, t, user):
     out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "boards", "created")}
     out.update(third=bool(t["third"]), doubles=bool(t["doubles"]), config=json.loads(t["config"]), players=json.loads(t["players"]),
                walkovers=json.loads(t["walkovers"]), mine=may_edit(user, t["created_by"]))
+    names = {x["id"]: x["name"] for x in tablets(con)}
+    linked = (json.loads(t["tablets"]) + [None] * t["boards"])[:t["boards"]]
+    out["tablets"] = [{"id": x, "name": names[x]} if x in names else None for x in linked]  # entfernte Tablets fallen weg
     out["games"] = [{"id": g["id"], "match": g["match"], "board": g["board"], "status": g["status"], "players": json.loads(g["config"])["players"],
                      "winners": json.loads(g["result"]).get("winners", [])}
                     for g in con.execute("SELECT * FROM games WHERE tournament = ? ORDER BY id", (t["id"],))]
@@ -1407,8 +1414,21 @@ def wanted_boards(value):
     return value
 
 
+def wanted_tablets(con, r, boards):
+    """Je Scheibe das Wandtablet daneben oder null."""
+    wanted = r.data.get("tablets", [])
+    if not isinstance(wanted, list) or len(wanted) > boards or any(x is not None and not is_id(x) for x in wanted):
+        raise ApiError(400, "Bitte für jede Scheibe ein Wandtablet oder „Kein Tablet“ wählen.")
+    chosen = [x for x in wanted if x is not None]
+    if len(set(chosen)) < len(chosen):
+        raise ApiError(400, "Jedes Wandtablet kann nur an einer Scheibe hängen.")
+    if set(chosen) - {t["id"] for t in tablets(con)}:
+        raise ApiError(400, "Eines der Wandtablets gibt es nicht mehr. Bitte neu auswählen.")
+    return json.dumps(wanted)
+
+
 def api_tournament_boards(r):
-    """Zahl der Scheiben ändern, auch während des Turniers."""
+    """Zahl der Scheiben und ihre Wandtablets ändern, auch während des Turniers."""
     boards = wanted_boards(r.data.get("boards"))
     with database(write=True) as con:
         t = find_tournament(con, r)
@@ -1417,7 +1437,8 @@ def api_tournament_boards(r):
         busy = con.execute("SELECT max(board) FROM games WHERE tournament = ? AND status = 'open'", (t["id"],)).fetchone()[0] or 0
         if busy > boards:
             raise ApiError(409, f"Auf Scheibe {busy} läuft noch ein Spiel. Bitte erst zu Ende spielen oder abbrechen.")
-        con.execute("UPDATE tournaments SET boards = ? WHERE id = ?", (boards, t["id"]))
+        linked = wanted_tablets(con, r, boards) if "tablets" in r.data else t["tablets"]
+        con.execute("UPDATE tournaments SET boards = ?, tablets = ? WHERE id = ?", (boards, linked, t["id"]))
         return tournament_out(con, find_tournament(con, r), r.user)
 
 
@@ -1439,9 +1460,9 @@ def api_tournament_create(r):
     del config["players"]
     with database(write=True) as con:
         ensure_players(con, players)
-        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, boards, players, created_by, created) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles), boards,
+        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, boards, tablets, players, created_by, created) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles), boards, wanted_tablets(con, r, boards),
                            json.dumps(players), r.user["id"], int(time.time()))).lastrowid
     return {"id": new}
 
@@ -1650,7 +1671,7 @@ def tablet_link(con, name, user_id, creator):
 
 
 def save_tablet_board(con, r, user_id):
-    """Nummer der Scheibe neben dem Tablet, None = keine feste. Danach findet es im Turnier seine Paarung."""
+    """Nummer der Scheibe neben dem Tablet, None = keine feste. Vorschlag beim Anlegen eines Turniers."""
     board = r.data.get("board")
     if board is not None:
         wanted_boards(board)
@@ -1683,7 +1704,7 @@ def tablet_state(con, tablet):
 
 
 def tablets(con):
-    return con.execute("SELECT id, name FROM users WHERE admin = ? AND inviter = ? AND active = 1 ORDER BY board IS NULL, board, name COLLATE NOCASE", TABLET).fetchall()
+    return con.execute("SELECT id, name, board FROM users WHERE admin = ? AND inviter = ? AND active = 1 ORDER BY board IS NULL, board, name COLLATE NOCASE", TABLET).fetchall()
 
 
 def api_tablets(r):
@@ -1692,7 +1713,7 @@ def api_tablets(r):
         out = []
         for t in tablets(con):
             state, game = tablet_state(con, t["id"])
-            out.append({"id": t["id"], "name": t["name"], "state": state, "game": game})
+            out.append({"id": t["id"], "name": t["name"], "board": t["board"], "state": state, "game": game})
         return {"tablets": out}
 
 
@@ -1717,7 +1738,7 @@ def api_game_send(r):
 
 
 def api_tablet_cups(r):
-    """Für das Wandtablet: sein Name, seine Scheibe, ein geschicktes Spiel und die Turniere, die gerade laufen können (das neueste zuerst).
+    """Für das Wandtablet: sein Name, ein geschicktes Spiel und die mit ihm verknüpften Turniere, die gerade laufen können (das neueste zuerst).
     Es meldet dabei, welches Spiel es zeigt."""
     now, given = time.time(), r.query.get("spiel", "")
     since, shows, wanted = now - WATCH_HOURS * 3600, int(given) if re.fullmatch(r"[0-9]{1,15}", given) else 0, None
@@ -1732,9 +1753,9 @@ def api_tablet_cups(r):
                 with tablet_lock:
                     if tablet_sent.get(r.user["id"]) == (sent, at):
                         del tablet_sent[r.user["id"]]
-        cups = con.execute("SELECT * FROM tournaments t WHERE boards >= ? AND (created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
-                           "AND g.updated > ?)) ORDER BY id DESC LIMIT 5", (r.user["board"], since, since)).fetchall() if r.user["board"] else []
-        return {"name": r.user["name"], "board": r.user["board"], "open": wanted, "tournaments": [tournament_out(con, t, r.user) for t in cups]}
+        cups = con.execute("SELECT * FROM tournaments t WHERE EXISTS (SELECT 1 FROM json_each(t.tablets) j WHERE j.value = ? AND j.key < t.boards) AND (created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
+                           "AND g.updated > ?)) ORDER BY id DESC LIMIT 5", (r.user["id"], since, since)).fetchall()
+        return {"name": r.user["name"], "open": wanted, "tournaments": [tournament_out(con, t, r.user) for t in cups]}
 
 
 def api_tablet_create(r):
