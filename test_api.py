@@ -588,6 +588,21 @@ def run(env):
     expect("Scheibe wieder lösen", (put_board(tablet_id, None), entry()["board"], listed()), (200, None, []))
     for path in (*(f"tournaments/{x}" for x in (one, two, three)), *(f"players/{x}" for x in pair)):
         call("DELETE", path, cookie=admin)
+    send = lambda game, to, who=admin: call("POST", f"games/{game}/tablet", {"tablet": to}, who)[0]
+    seen = lambda: next(t for t in call("GET", "tablets", cookie=admin)[1]["tablets"] if t["id"] == tablet_id)
+    poll = lambda game="": call("GET", f"tablet/cups?spiel={game}", cookie=tablet)[1]["open"]
+    first, other_game = new_game(admin), new_game(admin)
+    expect("Tablets nur mit Anmeldung, Tablet selbst schickt nichts", (call("GET", "tablets")[0], send(first, tablet_id, None), send(first, tablet_id, tablet)), (401, 401, 403))
+    poll()
+    expect("Freies Tablet, falsches Ziel", (seen()["state"], send(first, nora_id), send(first, "x"), send(99999999, tablet_id)), ("free", 404, 404, 404))
+    expect("Geschickt: Tablet bekommt das Spiel und gilt als belegt", (send(first, tablet_id), seen()["state"], seen()["game"], poll(), poll()), (200, "busy", first, first, first))
+    expect("Zweites Spiel abgelehnt, dasselbe noch einmal geht", (send(other_game, tablet_id), send(first, tablet_id)), (409, 200))
+    expect("Tablet zeigt es, der Auftrag ist erledigt", (poll(first), seen()["state"], poll(first), poll("quatsch")), (None, "busy", None, None))
+    expect("Danach wieder frei", (seen()["state"], send(other_game, tablet_id), poll()), ("free", 200, other_game))
+    save(other_game, "aborted", admin)
+    expect("Beendetes Spiel wird nicht mehr geöffnet", (poll(), seen()["state"], send(other_game, tablet_id)), (None, "free", 409))
+    for x in (first, other_game):
+        call("DELETE", f"games/{x}", cookie=admin)
     key2 = call("POST", f"admin/users/{tablet_id}/reset", {}, admin)[1]["path"].split("#tablet=")[1]
     second = call("POST", "tablet/connect", {"token": key2})[2]
     expect("Neu verbinden löst das alte Gerät ab", (call("GET", "games", cookie=tablet)[0], call("GET", "games", cookie=second)[0], entry()["logins"]), (401, 200, 1))

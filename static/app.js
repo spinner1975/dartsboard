@@ -114,8 +114,8 @@ function personFields(p = {}, own = false) {
 /** Auswahl aus wenigen Möglichkeiten. options: [[Wert, Beschriftung], ...] */
 function choice(label, options, value, onchange) {
   const name = 'c' + Math.random().toString(36).slice(2);
-  return h('fieldset', { class: 'choice' }, h('legend', {}, label), h('div', { class: 'segments' }, options.map(([v, text]) =>
-    h('label', {}, h('input', { type: 'radio', name, checked: v === value, onchange: () => onchange(v) }), h('span', {}, text)))));
+  return h('fieldset', { class: 'choice' }, h('legend', {}, label), h('div', { class: 'segments' }, options.map(([v, text, off]) =>
+    h('label', {}, h('input', { type: 'radio', name, checked: v === value, disabled: !!off, onchange: () => onchange(v) }), h('span', {}, text)))));
 }
 function select(label, options, value, onchange) {
   const el = h('select', { onchange: () => onchange(el.value) }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text)));
@@ -468,15 +468,22 @@ function endRest() {
   touched = Date.now();
   if (user && !playing()) go(cupNow ? cupHref(cupNow) : '#');
 }
-/** Läuft ein Turnier mit seiner Scheibe, springt das Wandtablet dorthin: nie mitten aus einem Spiel und nur, wenn gerade niemand tippt. */
+/** Öffnet ein Spiel, das jemand hierher geschickt hat. Läuft ein Turnier mit seiner Scheibe, springt das Wandtablet dorthin: nie mitten aus einem Spiel und nur, wenn gerade niemand tippt. */
 async function tabletCup() {
-  if (document.visibilityState !== 'visible' || Date.now() - cupLoaded < 10000) return;
+  if (document.visibilityState !== 'visible' || Date.now() - cupLoaded < 5000) return;
   cupLoaded = Date.now();
   let data;
-  try { data = await api('GET', 'tablet/cups'); } catch { return; }
+  try { data = await api('GET', 'tablet/cups' + (playing() && !rest ? '?spiel=' + location.hash.slice(7) : '')); } catch { return; }
   if (!user || !user.tablet) return;
   user.name = data.name;
   user.board = data.board;
+  if (data.open && (rest || !playing() && !document.querySelector('dialog') && Date.now() - touched > 5000)) {
+    if (rest) rest.remove();
+    rest = null;
+    touched = Date.now();
+    go('#spiel/' + data.open);
+    return;
+  }
   const [t, p] = data.tournaments.map(c => [c, Tournament.plan(c)]).find(([, x]) => !x.done) || [];
   cupNow = t ? t.id : null;
   if (!t) return;
@@ -592,6 +599,24 @@ function lineup(get, on, mark = () => '') {
 
 // ---------- Neues Spiel ----------
 
+// Ein Spiel an ein Wandtablet schicken
+const TABLET_STATE = { free: '', busy: ' (belegt)', off: ' (nicht erreichbar)' };
+const loadTablets = async () => (user.tablet || user.viewer ? [] : (await api('GET', 'tablets')).tablets);
+async function sendGame(id, tablet) {
+  const { name } = await api('POST', `games/${id}/tablet`, { tablet });
+  toast(`Das Spiel öffnet sich gleich an „${name}“.`);
+}
+/** Knopf im laufenden Spiel, erscheint nur, wenn es Wandtablets gibt. */
+function sendButton(id, close) {
+  const el = button('An Wandtablet schicken', attempt(async () => {
+    const tablets = await loadTablets();
+    close();
+    const box = dialog('An Wandtablet schicken', h('p', { class: 'quiet' }, 'Das Spiel öffnet sich dort von selbst. Hier kannst du weiter zusehen und auch eintragen.'),
+      h('div', { class: 'stack' }, tablets.map(t => button(t.name + (t.game === id ? ' (zeigt dieses Spiel)' : TABLET_STATE[t.state]), attempt(async () => { await sendGame(id, t.id); box.close(); }), 'wide', { disabled: t.state !== 'free' }))));
+  }), 'wide', { hidden: true });
+  loadTablets().then(list => { el.hidden = !list.length; }).catch(() => {});
+  return el;
+}
 function viewSetup(preset) {
   const [kind, start] = preset.split('-');
   const mode = kind === 'zufall' ? 'cricket' : kind;
@@ -633,6 +658,18 @@ function viewSetup(preset) {
     }
   }
   drawOptions();
+  let place = 0, placesShown = '';
+  const places = h('div', { class: 'options' });
+  const drawPlaces = async () => {
+    const tablets = await loadTablets(), key = JSON.stringify(tablets);
+    if (key === placesShown) return;
+    placesShown = key;
+    if (!tablets.some(t => t.id === place && t.state === 'free')) place = 0;
+    places.replaceChildren(...(tablets.length ? [choice('Spielen an', [[0, 'Diesem Gerät'], ...tablets.map(t => [t.id, t.name + TABLET_STATE[t.state], t.state !== 'free'])], place, v => { place = v; })] : []));
+  };
+  drawPlaces().catch(() => {});
+  const timer = setInterval(() => { if (document.visibilityState === 'visible') drawPlaces().catch(() => {}); }, 5000);
+  leave = () => clearInterval(timer);
   const begin = attempt(async () => {
     if (!ids.length) throw new Failure('Bitte mindestens einen Spieler auswählen.');
     if (mode === 'fox' && ids.length < 2) throw new Failure('Die Fuchsjagd braucht mindestens zwei Spieler.');
@@ -641,10 +678,11 @@ function viewSetup(preset) {
     store.set('lineup', ids);
     remember(ids);
     const { id } = await api('POST', 'games', { mode, config: { ...c, players: ids } });
+    if (place) await sendGame(id, place).catch(e => toast(`${e.message} Das Spiel ist hier geöffnet.`, true));
     go('#spiel/' + id);
   });
   page('#', mode === 'x01' ? 'Neues Spiel' : MODES[mode], h('div', { class: 'setup' },
-    h('section', {}, options),
+    h('section', {}, options, places),
     h('section', {}, h('div', { class: 'row' }, h('h2', {}, 'Reihenfolge'),
       button('Auslosen', () => { ids = ids.map(id => [Math.random(), id]).sort((a, b) => a[0] - b[0]).map(x => x[1]); crew.render(); drawOptions(); }, 'small')),
     crew.el)), h('div', { class: 'sticky' }, button('Spiel starten', begin, 'primary wide')));
@@ -875,7 +913,7 @@ async function viewGame(id) {
   function manage() {
     if (g.tournament) {
       const el = dialog('Turnierspiel', h('p', {}, 'In einem Turnierspiel bleiben die Spieler fest. Wer nicht mehr antritt, verliert im Turnierplan kampflos.'),
-        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')));
+        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')), !game.over && sendButton(g.id, () => el.close()));
       return;
     }
     const crew = lineup(() => game.order, {
@@ -883,7 +921,7 @@ async function viewGame(id) {
       order: o => { if (o.join() !== game.order.join()) push({ t: 'order', o }); },
     }, p => (game.places.includes(p) ? `fertig, Platz ${game.places.indexOf(p) + 1}` : p === game.cur && !game.over ? 'wirft gerade' : ''));
     const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'),
-      h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')));
+      h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')), !game.over && sendButton(g.id, () => el.close()));
   }
 
   function askAbort() {

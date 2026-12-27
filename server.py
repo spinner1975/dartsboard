@@ -1660,13 +1660,81 @@ def save_tablet_board(con, r, user_id):
     con.execute("UPDATE users SET board = ? WHERE id = ?", (board, user_id))
 
 
-def api_tablet_cups(r):
-    """Für das Wandtablet: sein Name, seine Scheibe und die Turniere, die gerade laufen können (das neueste zuerst)."""
-    since = time.time() - WATCH_HOURS * 3600
+# Was die Wandtablets gerade zeigen und was ihnen geschickt wurde. Nur im Speicher: Nach einem Neustart melden sie sich von selbst wieder.
+TABLET_SEEN, TABLET_SENT = 25, 120  # Sekunden: so lange gilt ein Tablet ohne neue Meldung als erreichbar, so lange wartet ein geschicktes Spiel
+tablet_lock, tablet_seen, tablet_sent = threading.Lock(), {}, {}
+
+
+def is_open(con, game):
+    return bool(game) and con.execute("SELECT 1 FROM games WHERE id = ? AND status = 'open'", (game,)).fetchone() is not None
+
+
+def tablet_state(con, tablet):
+    """free, busy oder off, dazu das Spiel, das dort läuft oder gleich aufgeht."""
+    now = time.time()
+    with tablet_lock:
+        (game, seen), (sent, at) = tablet_seen.get(tablet, (0, 0)), tablet_sent.get(tablet, (0, 0))
+    if seen < now - TABLET_SEEN:
+        return "off", None
+    for x in (game, sent if at > now - TABLET_SENT else 0):
+        if is_open(con, x):
+            return "busy", x
+    return "free", None
+
+
+def tablets(con):
+    return con.execute("SELECT id, name FROM users WHERE admin = ? AND inviter = ? AND active = 1 ORDER BY board IS NULL, board, name COLLATE NOCASE", TABLET).fetchall()
+
+
+def api_tablets(r):
+    """Wandtablets, an die man ein Spiel schicken kann."""
     with database() as con:
+        out = []
+        for t in tablets(con):
+            state, game = tablet_state(con, t["id"])
+            out.append({"id": t["id"], "name": t["name"], "state": state, "game": game})
+        return {"tablets": out}
+
+
+def api_game_send(r):
+    """Ein laufendes Spiel an ein freies Wandtablet schicken. Es öffnet sich dort beim nächsten Nachfragen."""
+    with database(write=True) as con:  # Schreibsperre: sonst könnten zwei Spiele zugleich an dasselbe Tablet gehen
+        g = find_game(con, r)
+        tablet = next((t for t in tablets(con) if t["id"] == r.data.get("tablet")), None)
+        if not tablet:
+            raise ApiError(404, "Dieses Wandtablet gibt es nicht mehr.")
+        if g["status"] != "open":
+            raise ApiError(409, "Dieses Spiel ist schon beendet.")
+        state, game = tablet_state(con, tablet["id"])
+        if state == "off":
+            raise ApiError(409, f"„{tablet['name']}“ ist gerade nicht erreichbar.")
+        if state == "busy" and game != g["id"]:
+            raise ApiError(409, f"„{tablet['name']}“ ist belegt, dort läuft schon ein Spiel.")
+        if state == "free":
+            with tablet_lock:
+                tablet_sent[tablet["id"]] = (g["id"], time.time())
+    return {"name": tablet["name"]}
+
+
+def api_tablet_cups(r):
+    """Für das Wandtablet: sein Name, seine Scheibe, ein geschicktes Spiel und die Turniere, die gerade laufen können (das neueste zuerst).
+    Es meldet dabei, welches Spiel es zeigt."""
+    now, given = time.time(), r.query.get("spiel", "")
+    since, shows, wanted = now - WATCH_HOURS * 3600, int(given) if re.fullmatch(r"[0-9]{1,15}", given) else 0, None
+    with database() as con:
+        if role_of(r.user) == "tablet":
+            with tablet_lock:
+                tablet_seen[r.user["id"]] = (shows, now)
+                sent, at = tablet_sent.get(r.user["id"], (0, 0))
+            if is_open(con, sent) and at > now - TABLET_SENT and not is_open(con, shows):
+                wanted = sent
+            elif sent:
+                with tablet_lock:
+                    if tablet_sent.get(r.user["id"]) == (sent, at):
+                        del tablet_sent[r.user["id"]]
         cups = con.execute("SELECT * FROM tournaments t WHERE boards >= ? AND (created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
                            "AND g.updated > ?)) ORDER BY id DESC LIMIT 5", (r.user["board"], since, since)).fetchall() if r.user["board"] else []
-        return {"name": r.user["name"], "board": r.user["board"], "tournaments": [tournament_out(con, t, r.user) for t in cups]}
+        return {"name": r.user["name"], "board": r.user["board"], "open": wanted, "tournaments": [tournament_out(con, t, r.user) for t in cups]}
 
 
 def api_tablet_create(r):
@@ -2066,6 +2134,8 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "inviter"),
     ("POST", r"/api/admin/tablets", api_tablet_create, "admin"),
     ("GET", r"/api/tablet/cups", api_tablet_cups, "user"),
+    ("GET", r"/api/tablets", api_tablets, "player"),
+    ("POST", r"/api/games/([0-9]{1,15})/tablet", api_game_send, "player"),
     ("POST", r"/api/admin/invites", api_invite_create, "inviter"),
     ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "inviter"),
     ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
