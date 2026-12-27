@@ -122,7 +122,6 @@ Der erste Aufruf zeigt den Link für den ersten Admin.
 Vor jedem Update wird die Datenbank gesichert, die letzten fünf Kopien liegen in `/var/lib/dartsboard`.
 Gibt es eine neuere Fassung, zeigt die Verwaltung das Admins an. Dafür fragt der Server bei GitHub nach, höchstens alle sechs Stunden.
 Ausschalten mit `UPDATE_CHECK="nein"` in `/etc/dartsboard.env`.
-Kennt eine ältere Installation `update` noch nicht, einmal den Befehl zum Herunterladen und Installieren von oben ausführen.
 
 Sicherung: als Admin auf der Seite unter Verwaltung, Gerät, oder in der Konsole mit `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`.
 Zurückspielen, auch auf einem anderen Gerät:
