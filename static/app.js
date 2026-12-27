@@ -499,6 +499,7 @@ async function viewGame(id) {
     const no = game.refuse(e);
     if (no) { toast(no, true); return false; }
     if (where) spots.set(g.events.length, where);
+    stopBreakfast(); // der nächste Dart hat Vorrang
     const before = game.current, bustsBefore = before.turns.filter(t => t.bust).length;
     const placed = game.places.length;
     change([...g.events, e]);
@@ -508,14 +509,20 @@ async function viewGame(id) {
     }
     // Eine 180 wird gefeiert, egal wie sie eingetragen wurde
     if (g.mode === 'x01' && typeof e === 'string' && !game.turn && game.players.get(before.id).turns.at(-1).score === 180) stopFireworks = fireworks(slot);
+    // Auch einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück
+    if (g.mode === 'x01' && typeof e === 'string' && !game.turn && !game.over) {
+      const turn = game.players.get(before.id).turns.at(-1);
+      if (!turn.bust && turn.darts.map(d => d.e).sort().join() === 'S1,S20,S5') stopBreakfast = breakfast(slot, nameOf(before.id));
+    }
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
   const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
-  let stopFireworks = () => {};
+  let stopFireworks = () => {}, stopBreakfast = () => {};
   function undo() {
     if (!g.events.length) return;
     stopFireworks();
+    stopBreakfast();
     spots.delete(g.events.length - 1);
     toast('Zurückgenommen: ' + describe(g.events.at(-1)));
     change(g.events.slice(0, -1));
@@ -823,32 +830,44 @@ function hitMap(hits) {
   return h('div', { class: 'hitmap' }, Board.heat(hits), table(['Feld', 'Würfe', 'Anteil'], all.slice(0, 8).map(([e, n]) => [Board.speak(e), n, Stats.num(n / total * 100, 1, ' %')])));
 }
 
-// ---------- Feuerwerk ----------
+// ---------- Feuerwerk und Frühstück ----------
 
-/** Zehn Sekunden Feuerwerk über der Scheibe (ohne Scheibe über der Eingabe). Liegt nur obenauf,
-    weiterwerfen geht dabei. Gibt eine Funktion zurück, die es vorzeitig beendet. */
-function fireworks(slot) {
+/** Zeichenfläche über der Scheibe (ohne Scheibe über der Eingabe). Liegt nur obenauf, weiterwerfen geht dabei.
+    paint(c, Breite, Höhe, Zeit seit Beginn in ms). Gibt eine Funktion zurück, die alles vorzeitig beendet. */
+function overlay(slot, duration, paint) {
   document.querySelector('.fireworks')?.remove();
   const canvas = h('canvas', { class: 'fireworks', 'aria-hidden': 'true' }), c = canvas.getContext('2d');
-  const colors = ['#ffd23f', '#ff5a36', '#37e24a', '#3fb8ff', '#ff6fd8', '#ffffff'], sparks = [], start = performance.now();
-  let next = 0, last = start;
+  const start = performance.now();
   document.body.append(canvas);
   const draw = now => {
     if (!canvas.isConnected) return;
-    if (now - start > 10000 || !slot.isConnected) { canvas.remove(); return; }
+    if (now - start > duration || !slot.isConnected) { canvas.remove(); return; }
     const r = (slot.querySelector('.board-box') || slot).getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-    const w = Math.round(r.width), t = Math.round(r.height), step = Math.min((now - last) / 16.7, 3);
-    last = now;
-    if (canvas.width !== w * dpr || canvas.height !== t * dpr) { canvas.width = w * dpr; canvas.height = t * dpr; }
+    const w = Math.round(r.width), t = Math.round(r.height);
+    const [cw, ch] = [Math.round(w * dpr), Math.round(t * dpr)];
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     Object.assign(canvas.style, { left: r.left + 'px', top: r.top + 'px', width: w + 'px', height: t + 'px' });
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paint(c, w, t, Math.max(0, now - start));
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+  return () => canvas.remove();
+}
+/** Zehn Sekunden Feuerwerk für eine 180. */
+function fireworks(slot) {
+  const colors = ['#ffd23f', '#ff5a36', '#37e24a', '#3fb8ff', '#ff6fd8', '#ffffff'], sparks = [];
+  let next = 0, last = 0;
+  return overlay(slot, 10000, (c, w, t, now) => {
+    const step = Math.min((now - last) / 16.7, 3);
+    last = now;
     // Alte Funken verblassen, dadurch ziehen sie eine Spur
     c.globalCompositeOperation = 'destination-out';
     c.fillStyle = 'rgba(0,0,0,.22)';
     c.fillRect(0, 0, w, t);
     c.globalCompositeOperation = 'source-over';
     const size = Math.min(w, t);
-    if (now >= next && now - start < 8600) {
+    if (now >= next && now < 8600) {
       next = now + 260 + Math.random() * 300;
       const x = w * (.15 + Math.random() * .7), y = t * (.12 + Math.random() * .6), color = colors[Math.random() * colors.length | 0];
       for (let i = 0; i < 70; i++) {
@@ -869,10 +888,59 @@ function fireworks(slot) {
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.lineWidth = size * .025; c.lineJoin = 'round'; c.strokeStyle = '#000'; c.fillStyle = '#ffd23f';
     c.strokeText('180!', w / 2, t / 2); c.fillText('180!', w / 2, t / 2);
-    requestAnimationFrame(draw);
+  });
+}
+/** Vier Sekunden für 5, 20 und 1: Der Teller kommt, je Dart fällt etwas darauf. */
+function breakfast(slot, name) {
+  const oval = (c, x, y, rx, ry, color) => { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, 7); c.fill(); };
+  // Alle Teile sind in Tellergrößen gezeichnet: 1 ist der Radius des Tellers
+  const egg = c => {
+    c.fillStyle = '#fffdf6'; c.strokeStyle = '#d9d2c0'; c.lineWidth = .025;
+    c.beginPath();
+    for (let i = 0; i <= 60; i++) { const a = i / 60 * Math.PI * 2, r = .37 + .045 * Math.sin(3 * a + 1) + .025 * Math.sin(5 * a); c.lineTo(Math.cos(a) * r, Math.sin(a) * r * .92); }
+    c.closePath(); c.fill(); c.stroke();
+    oval(c, .02, 0, .16, .155, '#f59a12'); oval(c, .01, -.012, .135, .13, '#ffb92e'); oval(c, -.045, -.06, .04, .028, '#fff1c4');
   };
-  requestAnimationFrame(draw);
-  return () => canvas.remove();
+  const bacon = c => {
+    for (const x of [-.13, .13]) for (const [dx, width, color] of [[0, .2, '#8f2a1c'], [0, .16, '#c8452f'], [-.035, .035, '#f7c9a8'], [.045, .025, '#f7c9a8']]) {
+      c.strokeStyle = color; c.lineWidth = width; c.lineCap = 'butt';
+      c.beginPath();
+      for (let i = 0; i <= 30; i++) c.lineTo(x + dx + Math.sin(i / 30 * Math.PI * 4) * .035, -.42 + i / 30 * .84);
+      c.stroke();
+    }
+  };
+  const roll = c => {
+    oval(c, 0, .02, .43, .235, '#a8621f'); oval(c, 0, -.01, .41, .21, '#dd9a45'); oval(c, -.02, -.05, .33, .13, '#ebb265');
+    c.strokeStyle = '#a8621f'; c.lineWidth = .035; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(-.29, -.03); c.quadraticCurveTo(0, -.1, .29, -.03); c.stroke();
+  };
+  const parts = [[egg, -.36, -.24, 0], [bacon, .42, -.14, .22], [roll, -.02, .5, -.06]], calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return overlay(slot, 4200, (c, w, t, now) => {
+    const at = calm ? 3000 : now, size = Math.min(w, t), plate = size * .33, slide = 1 - (1 - Math.min(at / 450, 1)) ** 3;
+    c.clearRect(0, 0, w, t);
+    c.globalAlpha = Math.min(1, (4200 - now) / 400);
+    c.save();
+    c.translate(w / 2, t * .6 + (1 - slide) * t); c.scale(plate, plate);
+    oval(c, .02, .07, 1.02, 1.02, 'rgba(0,0,0,.35)'); oval(c, 0, 0, 1, 1, '#eef5fa'); oval(c, 0, 0, .95, .95, '#3f86b8'); oval(c, 0, 0, .9, .9, '#dcebf5'); oval(c, 0, 0, .74, .74, '#c6dcea');
+    parts.forEach(([paint, x, y, turn], i) => {
+      const fall = (at - 550 - i * 450) / 300;
+      if (fall <= 0) return;
+      const down = Math.min(fall, 1) ** 2, squash = fall > 1 && fall < 1.7 ? Math.sin((fall - 1) / .7 * Math.PI) * .14 : 0;
+      c.save();
+      c.translate(x, y - (1 - down) * 2.6); c.rotate(turn + (1 - down) * .8); c.scale(1 + squash, 1 - squash);
+      paint(c);
+      c.restore();
+    });
+    c.restore();
+    const pop = Math.min(at / 350, 1);
+    c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.strokeStyle = '#000';
+    for (const [text, y, height, color] of [['Frühstück!', .1, .15, '#ffd23f'], [`für ${name}`, .215, .075, '#ffffff']]) {
+      c.font = `800 ${size * height * pop}px system-ui, sans-serif`;
+      c.lineWidth = size * height * .14; c.fillStyle = color;
+      c.strokeText(text, w / 2, t * y, w * .94); c.fillText(text, w / 2, t * y, w * .94);
+    }
+    c.globalAlpha = 1;
+  });
 }
 
 // ---------- Auswertung eines Spiels ----------
