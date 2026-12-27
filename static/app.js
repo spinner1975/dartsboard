@@ -121,6 +121,15 @@ function select(label, options, value, onchange) {
   const el = h('select', { onchange: () => onchange(el.value) }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text)));
   return h('label', { class: 'select' }, h('span', {}, label), el);
 }
+/** Uhrzeit in Viertelstunden als Felder hour und minute. Eine früher minutengenau gespeicherte bleibt wählbar. */
+function quarterField(label, value = '') {
+  const [hour, minute] = value.split(':'), id = 'f' + Math.random().toString(36).slice(2);
+  const pick = (name, list, now, props) => h('select', { name, required: true, ...props }, list.map(v => h('option', { value: v, selected: v === now }, v || 'Std.')));
+  const minutes = ['00', '15', '30', '45'];
+  return h('div', { class: 'field' }, h('label', { for: id }, label), h('div', { class: 'quarter' },
+    pick('hour', [...(hour ? [] : ['']), ...Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))], hour, { id, 'aria-label': `${label}, Stunde` }), ':',
+    pick('minute', minute && !minutes.includes(minute) ? [...minutes, minute].sort() : minutes, minute, { 'aria-label': `${label}, Minute` })));
+}
 
 const fullName = id => (players.find(p => p.id === id) || { name: 'Gelöschter Spieler' }).name;
 /** Name im Spiel und im Turnier: der Spitzname, sonst der ganze Name. */
@@ -323,9 +332,10 @@ function visitDialog(visit, load) {
   const el = dialog(visit ? 'Einladung ändern' : 'Verein einladen', form([
     field('Verein', { name: 'club', value: v.club, maxlength: 60, required: true, autocomplete: 'off', list }), h('datalist', { id: list }, [...new Set(players.map(p => p.club).filter(Boolean))].sort().map(c => h('option', { value: c }))),
     field('Anlass', { name: 'occasion', value: v.occasion, maxlength: 60, required: true, autocomplete: 'off' }),
-    h('div', { class: 'pair' }, field('Datum', { name: 'day', type: 'date', value: v.day, min: new Date().toLocaleDateString('sv-SE'), required: true }), field('Uhrzeit', { name: 'clock', type: 'time', value: v.clock, required: true })),
+    h('div', { class: 'pair' }, field('Datum', { name: 'day', type: 'date', value: v.day, min: new Date().toLocaleDateString('sv-SE'), required: true }), quarterField('Uhrzeit', v.clock)),
     field('Nachricht', { name: 'note', value: v.note, maxlength: 300, autocomplete: 'off' }, 'Freiwillig'),
-  ], visit ? 'Speichern' : 'Einladung erstellen', async d => {
+  ], visit ? 'Speichern' : 'Einladung erstellen', async ({ hour, minute, ...d }) => {
+    d.clock = `${hour}:${minute}`;
     const { id } = await api(visit ? 'PUT' : 'POST', 'admin/visits' + (visit ? '/' + visit.id : ''), d);
     el.close();
     const data = await load(), made = data && data.visits.find(x => x.id === id);

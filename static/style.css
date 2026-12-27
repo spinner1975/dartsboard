@@ -52,6 +52,8 @@ form { display: grid; gap: 1rem; }
 .field label, .select span, legend { font-weight: 600; font-size: .94rem; padding: 0; }
 .field small { color: var(--soft); }
 .select { display: grid; gap: .3rem; }
+.quarter { display: flex; align-items: center; gap: .3rem; }
+.quarter select { flex: 1; min-width: 0; padding: .5rem; }
 .inline { display: flex; gap: .5rem; margin-top: 1rem; }
 .inline .btn { flex: none; }
 .inline input { min-width: 0; }
