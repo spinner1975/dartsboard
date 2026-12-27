@@ -154,14 +154,21 @@ def run(env):
     call("DELETE", "admin/request-key", cookie=admin)
     expect("Abgeschaltet", call("GET", "admin", cookie=admin)[1]["request_link"], None)
 
+    def sql(query, *values):
+        con = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db"))
+        rows = con.execute(query, values).fetchall()
+        con.commit()
+        con.close()
+        return rows
+
     save = lambda rev, events, status="open", result=None: call(
         "PUT", f"games/{game}", {"rev": rev, "events": events, "status": status, "result": result or {}}, admin)
-    expect("Würfe speichern", save(1, ["T20", "S5", "M", "=60"])[1], {"rev": 2, "mine": True})
+    expect("Würfe speichern", save(1, ["T20", "S5", "M", "=60"])[1], {"rev": 2, "mine": True, "writes": True})
     status, res, _ = save(1, ["T1"])
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
     for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
-    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True})
+    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
     expect("Laufendes Spiel steht als offen in der Statistik", [g["status"] for g in call("GET", "stats", cookie=anna)[1]["games"]], ["open"])
     expect("Spiel beenden", save(2, ["T20"], "done", {"winners": [anna_id], "rows": [{"p": anna_id, "v": "fertig"}]})[0], 200)
@@ -176,7 +183,13 @@ def run(env):
     expect("Admin darf fremdes Spiel löschen", call("GET", f"games/{hers}", cookie=admin)[1]["mine"], True)
     stop = lambda one, rev, status, who: call("PUT", f"games/{one}", {"rev": rev, "events": [], "status": status, "result": {}}, who)[0]
     expect("Mitglied bricht kein fremdes Spiel ab", stop(his, 1, "aborted", anna), 403)
-    expect("Mitglied darf mitschreiben", stop(his, 1, "open", anna), 200)
+    expect("Mitglied trägt in fremdes Spiel nichts ein", stop(his, 1, "open", anna), 403)
+    writers = lambda path, wanted, who=admin: call("PUT", f"{path}/writers", {"writers": wanted}, who)[0]
+    expect("Schreiber bestimmt nur der Ersteller", writers(f"games/{his}", [uid], anna), 403)
+    expect("Schreiber geprüft", [writers(f"games/{his}", w) for w in ("alle", [99999], [uid, uid], ["1"], [True], None)], [400] * 6)
+    expect("Schreiber bestimmen", (writers(f"games/{his}", [uid]), call("GET", f"games/{his}", cookie=admin)[1]["writers"], "writers" in call("GET", f"games/{his}", cookie=anna)[1]), (200, [uid], False))
+    expect("Schreiber darf eintragen", stop(his, 1, "open", anna), 200)
+    expect("Aber keine Spieler ändern", call("PUT", f"games/{his}", {"rev": 2, "events": [{"t": "add", "p": neu}], "status": "open", "result": {}}, anna)[0], 403)
     expect("Eigenes Spiel abbrechen", stop(hers, 1, "aborted", anna), 200)
     expect("Eigenes Spiel wieder öffnen", stop(hers, 2, "open", anna), 200)
     expect("Admin bricht ab", stop(his, 2, "aborted", admin), 200)
@@ -186,17 +199,22 @@ def run(env):
         expect("Admin löscht Spiel", call("DELETE", f"games/{one}", cookie=admin)[0], 200)
     expect("Gelöschtes Spiel ist weg", call("GET", f"games/{hers}", cookie=anna)[0], 404)
     expect("Eigenes Spiel löschen", call("DELETE", f"games/{game}", cookie=anna)[0], 200)
-    theirs = call("POST", "games", solo, admin)[1]["id"]
-    expect("Mitglied darf beenden", stop(theirs, 1, "done", anna), 200)
-    expect("Fremdes beendetes Spiel bleibt unverändert", [stop(theirs, 2, s, anna) for s in ("done", "open")], [403, 403])
-    expect("Admin korrigiert beendetes Spiel", stop(theirs, 2, "open", admin), 200)
+    theirs = call("POST", "games", {**solo, "writers": "players"}, admin)[1]["id"]
+    expect("Alle Mitspieler: nur wer mitspielt", [call("GET", f"games/{theirs}", cookie=who)[1]["writes"] for who in (anna, cem, admin)], [True, False, True])
+    expect("Schreiber beendet und korrigiert gleich danach", [stop(theirs, 1, "done", anna), stop(theirs, 2, "done", anna)], [200, 200])
+    age = lambda one: sql("UPDATE games SET updated = updated - 601 WHERE id = ?", one)
+    age(theirs)
+    expect("Nach 10 Minuten bleibt es unverändert", [stop(theirs, 3, s, anna) for s in ("done", "open")], [403, 403])
+    expect("Admin korrigiert beendetes Spiel", stop(theirs, 3, "open", admin), 200)
     call("DELETE", f"games/{theirs}", cookie=admin)
 
-    trio = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": [anna_id, neu, gast]}}, admin)[1]["id"]
+    trio = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": [anna_id, neu, gast]}, "writers": [uid]}, admin)[1]["id"]
     save = lambda rev, events, status, who: call("PUT", f"games/{trio}", {"rev": rev, "events": events, "status": status, "result": {}}, who)[0]
     save(1, ["T20"], "done", admin)
+    age(trio)
     expect("Mitglied ändert beendetes Spiel nicht", [save(2, e, "open", anna) for e in ([], ["T20", "S1"], ["S1", {"t": "on"}], ["T20", {"t": "on", "p": 1}])], [403, 403, 403, 400])
     expect("Mitglied spielt um die Plätze weiter", [save(2, ["T20", {"t": "on"}, "S1"], "open", anna), save(3, ["T20", {"t": "on"}, "S1", {"t": "end"}], "done", anna)], [200, 200])
+    age(trio)
     expect("Aber nur einmal", save(4, ["T20", {"t": "on"}, "S1", {"t": "end"}, {"t": "on"}], "open", anna), 403)
     call("DELETE", f"games/{trio}", cookie=admin)
     cup = {"name": "Pokal", "kind": "ko", "mode": "x01", "config": {"start": 501, "in": "single", "out": "double"},
@@ -509,12 +527,6 @@ def run(env):
 
     # Angemeldet bleiben, Frist ab der letzten Nutzung, überall abmelden
     login = lambda **more: call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7", **more})[2]
-    def sql(query, *values):
-        con = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db"))
-        rows = con.execute(query, values).fetchall()
-        con.commit()
-        con.close()
-        return rows
     key = lambda cookie: hashlib.sha256(cookie.split("=")[1].encode()).hexdigest()
     hours = lambda cookie: round((sql("SELECT expires FROM sessions WHERE token = ?", key(cookie))[0][0] - time.time()) / 3600, 1)
     age = lambda cookie, left: sql("UPDATE sessions SET expires = ? WHERE token = ?", int(time.time() + left * 3600), key(cookie))
@@ -535,6 +547,45 @@ def run(env):
     expect("Admin sieht offene Anmeldungen", logins(), 1)
     expect("Überall abmelden nur durch Admin", [call("POST", f"admin/users/{who}/logout", {}, by)[0] for who, by in ((admin_id, own), (nora_id, None), (admin_id, admin))], [403, 401, 400])
     expect("Admin meldet Benutzer überall ab", (call("POST", f"admin/users/{nora_id}/logout", {}, admin)[1], call("GET", "games", cookie=own)[0], logins()), ({"count": 1}, 401, 0))
+
+    # Funktionen per Haken, Schreiber im Turnier
+    link = call("POST", "admin/invites", {"name": "Rita", "role": "user", "rights": ["games", "watch"]}, admin)[1]
+    rita = accept(token(link["path"]), "rita", "Rita")[2]
+    me = lambda who: call("GET", "state", cookie=who)[1]["user"]
+    rita_id, rita_player = me(rita)["id"], me(rita)["player"]
+    expect("Haken aus der Einladung gelten", (me(rita)["rights"], me(rita)["host"], me(rita)["inviter"]), (["games", "watch"], True, False))
+    solo = {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": [rita_player]}}
+    mini = {"name": "Schreibercup", "kind": "ko", "mode": "x01", "config": {"start": 301, "in": "single", "out": "double"}, "legs": 1, "boards": 1, "players": [rita_player, call("POST", "players", {"name": "Rolf"}, admin)[1]["id"]]}
+    tries = lambda who: [call(m, p, d, who)[0] for m, p, d in (("POST", "players", {"name": "Neu"}), ("POST", "tournaments", mini), ("POST", "admin/invites", {"name": "Q"}), ("POST", "admin/visits", {}), ("POST", "games/1/tablet", {}))]
+    expect("Ohne Haken gesperrt", tries(rita), [403] * 5)
+    view = call("GET", "admin", cookie=rita)[1]
+    expect("Verwaltung zeigt nur das Erlaubte", (view["users"], view["invites"], view["requests"], view["request_link"], view["visits"]), ([], [], [], None, []))
+    give = lambda rights, who=admin, role="user": call("PUT", f"admin/users/{rita_id}", {"role": role, "rights": rights}, who)[0]
+    expect("Haken geprüft, nur durch Admin", (give(["quatsch"]), give("games"), give([1]), give(["games"], rita)), (400, 400, 400, 403))
+    expect("Spiele anlegen ohne Haken gesperrt", (give([]), call("POST", "games", solo, rita)[0], call("GET", "games", cookie=rita)[0], call("GET", "admin", cookie=rita)[0]), (200, 403, 200, 403))
+    expect("Zuschauer und Admin haben keine eigenen Haken", (give(["games"], role="viewer"), me(rita)["rights"], give([], role="admin"), len(me(rita)["rights"])), (200, [], 200, 7))
+    expect("Ohne Angabe gilt die Vorlage der Rolle", (give(None), me(rita)["rights"]), (200, ["games", "tournaments", "players", "tablet"]))
+    give(["games", "invite"])
+    expect("Einladende vergeben keine Haken", (call("POST", "admin/invites", {"name": "Q", "rights": ["watch"]}, rita)[0], call("POST", "admin/invites", {"name": "Haken-Q"}, rita)[0]), (403, 200))
+    give(["games"])
+    expect("Haken weg, Einladungslinks verfallen", [i for i in call("GET", "admin", cookie=admin)[1]["invites"] if i["name"] == "Haken-Q"], [])
+    mini_id = call("POST", "tournaments", mini, admin)[1]["id"]
+    leg = {**solo, "config": {**solo["config"], "players": mini["players"]}, "tournament": mini_id, "match": "k0-0"}
+    set_writers = lambda wanted, who=admin: call("PUT", f"tournaments/{mini_id}/writers", {"writers": wanted}, who)[0]
+    cup_flags = lambda: [call("GET", f"tournaments/{mini_id}", cookie=rita)[1][k] for k in ("writes", "writers", "owner")]
+    expect("Fremdes Turnier: Starten gesperrt", (call("POST", "games", leg, rita)[0], cup_flags(), set_writers([rita_id], rita)), (403, [False, [], me(admin)["name"]], 403))
+    expect("Alle Mitspieler", (set_writers("players"), cup_flags()[:2]), (200, [False, "players"]))
+    started = call("POST", "games", leg, rita)[1]["id"]
+    put = lambda rev, status="open", who=rita: call("PUT", f"games/{started}", {"rev": rev, "events": ["T20"], "status": status, "result": {}}, who)[0]
+    expect("Mitspieler startet und trägt ein, bricht aber nicht ab und löscht nicht", (put(1), put(2, "aborted"), call("DELETE", f"games/{started}", cookie=rita)[0], call("GET", f"games/{started}", cookie=rita)[1]["mine"]), (200, 403, 403, False))
+    expect("Schreiber im Spiel eines Turniers nicht einzeln", call("PUT", f"games/{started}/writers", {"writers": []}, admin)[0], 409)
+    expect("Erlaubnis zurückgenommen gilt sofort", (set_writers([]), put(2)), (200, 403))
+    expect("Ausgewählte Person", (set_writers([rita_id]), cup_flags()[:2], put(2)), (200, [True, []], 200))
+    expect("Auswählbar sind Benutzer, keine Admins", [p["name"] for p in call("GET", "writers", cookie=admin)[1]["people"] if p["name"] in ("Rita", me(admin)["name"])], ["Rita"])
+    call("DELETE", f"admin/users/{rita_id}", cookie=admin)
+    expect("Gelöschter Zugang verschwindet aus den Schreibern", call("GET", f"tournaments/{mini_id}", cookie=admin)[1]["writers"], [])
+    for path in (f"games/{started}", f"tournaments/{mini_id}", *(f"players/{x}" for x in mini["players"])):
+        expect(f"Schreiber aufräumen {path.split('/')[0]}", call("DELETE", path, cookie=admin)[0], 200)
 
     # Wandtablet: ein Gerät ohne Passwort, an dem alle spielen
     expect("Tablet anlegen nur durch Admin", [call("POST", "admin/tablets", {"name": "Scheibe 1"}, who)[0] for who in (None, login())], [401, 403])
@@ -558,10 +609,12 @@ def run(env):
     new_game = lambda who: call("POST", "games", {"mode": "x01", "config": config}, who)[1]["id"]
     save = lambda game, stand, who=tablet: call("PUT", f"games/{game}", {"rev": call("GET", f"games/{game}", cookie=who)[1]["rev"], "events": [], "status": stand}, who)
     own_game, foreign_game = new_game(tablet), new_game(admin)
+    expect("Fremdes Spiel am Tablet nur ansehen", (call("GET", f"games/{foreign_game}", cookie=tablet)[1]["writes"], save(foreign_game, "open")[0]), (False, 403))
+    sql("UPDATE games SET tablet = ? WHERE id = ?", tablet_id, foreign_game)
     flags = lambda game: [call("GET", f"games/{game}", cookie=tablet)[1][k] for k in ("mine", "deletable")]
     expect("Eigenes Spiel: abbrechen ja, löschen nein", (flags(own_game), call("DELETE", f"games/{own_game}", cookie=tablet)[0]), ([True, False], 403))
-    expect("Fremdes Spiel: mitschreiben ja, abbrechen nein", (flags(foreign_game), save(foreign_game, "open")[0], save(foreign_game, "aborted")[0]), ([False, False], 200, 403))
-    expect("Beendetes Spiel kurz korrigierbar", (save(foreign_game, "done")[1]["mine"], save(foreign_game, "aborted")[0], save(foreign_game, "open")[0], save(foreign_game, "done")[0]), (True, 403, 200, 200))
+    expect("Geschicktes Spiel: mitschreiben ja, abbrechen nein", (flags(foreign_game), save(foreign_game, "open")[0], save(foreign_game, "aborted")[0]), ([False, False], 200, 403))
+    expect("Beendetes Spiel kurz korrigierbar", (save(foreign_game, "done")[1]["writes"], save(foreign_game, "aborted")[0], save(foreign_game, "open")[0], save(foreign_game, "done")[0]), (True, 403, 200, 200))
     expect("Eigenes abbrechen und wieder öffnen", [save(own_game, s)[0] for s in ("aborted", "open", "done")], [200] * 3)
     sql("UPDATE games SET updated = updated - 601 WHERE id IN (?,?)", own_game, foreign_game)
     expect("Nach 10 Minuten gesperrt, auch das eigene", [(flags(g), save(g, "open")[0], save(g, "aborted")[0]) for g in (own_game, foreign_game)], [([False, False], 403, 403)] * 2)
@@ -587,6 +640,8 @@ def run(env):
     at_two = call("POST", "games", {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": pair}, "tournament": two, "match": "k0-0", "board": 2}, admin)[1]["id"]
     game_board = lambda: [call("GET", f"games/{at_two}", cookie=admin)[1][k] for k in ("board", "board_name")]
     expect("Spiel nennt das Tablet", game_board(), [2, "Scheibe links"])
+    pairing = {"mode": "x01", "config": {"start": 301, "in": "single", "out": "double", "players": pair}, "match": "k0-0"}
+    expect("Tablet startet nur im verknüpften Turnier", (call("POST", "games", {**pairing, "tournament": one}, tablet)[0], call("POST", "games", {**pairing, "tournament": two, "board": 2}, tablet)[1].get("id")), (403, at_two))
     relink = lambda n, links, who=admin: call("PUT", f"tournaments/{two}/boards", {"boards": n, **({} if links is None else {"tablets": links})}, who)[0]
     expect("Verknüpfung ändern nur Ersteller oder Admin", (relink(2, [], login()), relink(2, [], tablet), link_of(two)), (403, 403, [None, "Scheibe links"]))
     expect("Nur Scheiben ändern behält die Tablets", (relink(4, None), link_of(two)), (200, [None, "Scheibe links", None, None]))

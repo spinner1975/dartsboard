@@ -48,12 +48,15 @@ Turnier auf zwei Scheiben:
 | Rolle | darf |
 |---|---|
 | Zuschauer | laufende Spiele, Turniere, Verlauf und Statistik ansehen, sonst nichts |
-| Benutzer | spielen, Spieler anlegen, Statistik ansehen |
-| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer oder Zuschauer; andere Vereine zu einem Termin einladen |
-| Benutzer, darf einladen und Zuschauer-Link | zusätzlich den Zuschauer-Link einschalten (höchstens eine Woche), erneuern und abschalten |
+| Benutzer | mitspielen, Statistik ansehen und, was per Haken erlaubt ist |
 | Admin | alles, auch Zugänge, Rollen und QR-Code verwalten |
 
-Alle außer Zuschauern dürfen an laufenden Spielen mitschreiben. Beendete Spiele ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
+Haken beim Benutzer: Spiele anlegen, Turniere anlegen, Spieler anlegen und Spiele an Wandtablets schicken sind üblich. Dazu kommen auf Wunsch Personen einladen
+(immer als Benutzer oder Zuschauer), andere Vereine einladen und den Zuschauer-Link verwalten (höchstens eine Woche). Haken vergibt nur ein Admin.
+
+In ein laufendes Spiel oder Turnier trägt nur ein, wer es angelegt hat, jeder Admin und das Wandtablet, an dem es läuft. Alle anderen sehen zu.
+Unter „Wer darf eintragen?“ gibt der Ersteller einzelne Personen oder alle Mitspieler frei, auch noch während des Spiels. Sie dürfen Würfe eintragen und bis 10 Minuten nach dem Ende korrigieren.
+Spieler ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
 nur, wer das Spiel oder Turnier angelegt hat, und jeder Admin. Offene Einladungen erneuert oder zieht zurück, wer sie erstellt hat, oder ein Admin.
 Wird jemand gesperrt, gelöscht oder herabgestuft, verfallen die Einladungslinks, die er erzeugt hat. Einladungen an andere Vereine bleiben, sie geben keinen Zugang.
 

@@ -176,6 +176,14 @@ def init_db(path=DB):
         con.execute("ALTER TABLE tournaments ADD COLUMN tablets TEXT NOT NULL DEFAULT '[]'")
     if "board" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # Scheibe, an der ein Wandtablet hängt
         con.execute("ALTER TABLE users ADD COLUMN board INTEGER")
+    for table in ("users", "invites"):  # Funktionen per Haken, NULL = wie in der Rolle vorgesehen
+        if "rights" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN rights TEXT")
+    for table in ("games", "tournaments"):  # wer außer dem Ersteller eintragen darf: Liste aus Zugangsnummern oder "players"
+        if "writers" not in [c[1] for c in con.execute(f"PRAGMA table_info({table})")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN writers TEXT NOT NULL DEFAULT '[]'")
+    if "tablet" not in [c[1] for c in con.execute("PRAGMA table_info(games)")]:  # Wandtablet, an das ein Spiel geschickt wurde
+        con.execute("ALTER TABLE games ADD COLUMN tablet INTEGER")
     if "idle" not in [c[1] for c in con.execute("PRAGMA table_info(sessions)")]:  # vorher galt jede Anmeldung fest 90 Tage
         con.execute(f"ALTER TABLE sessions ADD COLUMN idle INTEGER NOT NULL DEFAULT {STAY}")
         con.execute("UPDATE sessions SET expires = min(expires, ?)", (int(time.time()) + STAY,))
@@ -357,14 +365,14 @@ def ensure_player_name_free(con, name, own_id=0, nick=""):
 
 # ---------- Einladungen und Konten ----------
 
-def create_invite(con, name, role="user", user_id=None, player_id=None, creator=None, last="", club="", nick=""):
+def create_invite(con, name, role="user", user_id=None, player_id=None, creator=None, last="", club="", nick="", rights=None):
     token = secrets.token_urlsafe(32)
     days = RESET_DAYS if user_id else INVITE_DAYS
     con.execute("DELETE FROM invites WHERE expires < ?", (time.time(),))
     if user_id:
         con.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
-    con.execute("INSERT INTO invites(token, name, admin, inviter, user_id, player_id, expires, created_by, last, club, nick) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (token_hash(token), name, *ROLES[role], user_id, player_id, int(time.time()) + days * 86400, creator, last, club, nick))
+    con.execute("INSERT INTO invites(token, name, admin, inviter, user_id, player_id, expires, created_by, last, club, nick, rights) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (token_hash(token), name, *ROLES[role], user_id, player_id, int(time.time()) + days * 86400, creator, last, club, nick, rights))
     # Im #-Teil der Adresse landet das Token nicht in Server- oder Proxy-Protokollen.
     return {"path": f"/#einladung={token}", "base": PUBLIC_URL, "days": days, "name": name}
 
@@ -382,6 +390,21 @@ def find_invite(con, data, tablet=False):
 # Rolle -> (admin, inviter), aufsteigend nach Rechten. Zuschauer sehen nur zu, Benutzer spielen und werten aus,
 # "inviter" laden zusätzlich ein, "host" verwalten auch den Zuschauer-Link, Admins dürfen alles.
 ROLES = {"viewer": (0, -1), "user": (0, 0), "inviter": (0, 1), "host": (0, 2), "admin": (1, 0)}
+# Funktionen, die ein Admin einzeln per Haken vergibt, und was jemand ohne den Haken liest
+RIGHTS = {
+    "games": "Spiele anlegen darfst du nicht.",
+    "tournaments": "Turniere anlegen darfst du nicht.",
+    "players": "Spieler anlegen darfst du nicht.",
+    "tablet": "Spiele an ein Wandtablet schicken darfst du nicht.",
+    "invite": "Du darfst noch niemanden einladen.",
+    "visits": "Andere Vereine einladen darfst du nicht.",
+    "watch": "Den Zuschauer-Link darfst du nicht verwalten.",
+}
+MANAGE = ("invite", "visits", "watch")  # öffnen die Verwaltung
+# Vorlage je Rolle. Sie gilt, solange für einen Zugang keine eigenen Haken gespeichert sind.
+ROLE_RIGHTS = {"viewer": (), "user": ("games", "tournaments", "players", "tablet"), "tablet": ("games", "players"), "admin": tuple(RIGHTS)}
+ROLE_RIGHTS["inviter"] = (*ROLE_RIGHTS["user"], "invite", "visits")
+ROLE_RIGHTS["host"] = (*ROLE_RIGHTS["inviter"], "watch")
 # Das Wandtablet steht nicht in der Liste: Niemand bekommt diese Rolle und kein Tablet eine andere.
 TABLET = (0, -2)
 
@@ -395,6 +418,28 @@ def may_edit(user, owner):
     return bool(user["admin"]) or role_of(user) not in ("viewer", "tablet") and owner == user["id"]
 
 
+def rights_of(row):
+    role = role_of(row)
+    if role in ("viewer", "tablet", "admin") or row["rights"] is None:
+        return list(ROLE_RIGHTS[role])
+    stored = json.loads(row["rights"])
+    return [x for x in RIGHTS if x in stored]
+
+
+def wanted_rights(r, role):
+    """Haken aus der Anfrage als gespeicherter Text, None = wie in der Rolle vorgesehen."""
+    wanted = r.data.get("rights")
+    if wanted is None:
+        return None
+    if not r.user["admin"]:
+        raise ApiError(403, "Funktionen vergibt nur ein Admin.")
+    if not isinstance(wanted, list) or any(not isinstance(x, str) or x not in RIGHTS for x in wanted):
+        raise ApiError(400, "Diese Funktion gibt es nicht.")
+    if role in ("viewer", "admin"):
+        return None  # Zuschauer dürfen nie etwas davon, Admins immer alles
+    return json.dumps([x for x in RIGHTS if x in wanted])
+
+
 def wanted_role(r):
     """Rolle aus der Anfrage. Rollen mit mehr Rechten als Benutzer vergibt nur ein Admin."""
     role = r.data.get("role", "user")
@@ -406,11 +451,11 @@ def wanted_role(r):
 
 
 def may_invite(user):
-    return role_of(user) in ("inviter", "host", "admin")
+    return "invite" in rights_of(user)
 
 
 def may_watch_link(user):
-    return role_of(user) in ("host", "admin")
+    return "watch" in rights_of(user)
 
 
 # ---------- Farben und App-Symbol ----------
@@ -580,7 +625,7 @@ def api_state(r):
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
         extra = {"app": f"{program_version()}-{club}"} if role_of(u) == "tablet" else {}
         return {**extra, "user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
-                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "player": own["id"] if own else None}, "players": list_players(con, u),
+                         "inviter": may_invite(u), "host": may_watch_link(u), "rights": rights_of(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "player": own["id"] if own else None}, "players": list_players(con, u),
                 "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
@@ -694,8 +739,8 @@ def api_invite_accept(r):
             watcher = role_of(row) == "viewer" and not linked  # schaut nur zu und ist deshalb kein Spieler
             if not watcher:
                 ensure_player_name_free(con, name, linked["id"] if linked else 0, nick)
-            user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
-                                  (username, name, hashed, *ROLES[role_of(row)], int(time.time()))).lastrowid
+            user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, rights, created) VALUES(?,?,?,?,?,?,?)",
+                                  (username, name, hashed, *ROLES[role_of(row)], row["rights"], int(time.time()))).lastrowid
             if linked:  # bisherige Würfe gehören jetzt zu diesem Konto
                 con.execute("UPDATE players SET user_id = ?, name = ?, last = ?, club = ?, nick = ?, home = ? WHERE id = ?", (user_id, name, last, club, nick, home, linked["id"]))
             elif not watcher:
@@ -767,6 +812,7 @@ def find_request(con, r):
 def api_request_approve(r):
     """Freigeben; mit "player" übernimmt der Zugang einen vorhandenen Spieler samt seinen Würfen."""
     player, role = r.data.get("player"), wanted_role(r)
+    rights = wanted_rights(r, role)
     with database(write=True) as con:
         row = find_request(con, r)
         if con.execute("SELECT 1 FROM users WHERE username = ?", (row["username"],)).fetchone():
@@ -776,8 +822,8 @@ def api_request_approve(r):
             name = free_player(con, r, player)["name"]
         elif role != "viewer":
             ensure_player_name_free(con, name, nick=row["nick"])
-        user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
-                              (row["username"], name, row["password"], *ROLES[role], int(time.time()))).lastrowid
+        user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, rights, created) VALUES(?,?,?,?,?,?,?)",
+                              (row["username"], name, row["password"], *ROLES[role], rights, int(time.time()))).lastrowid
         if player is not None:
             con.execute("UPDATE players SET user_id = ? WHERE id = ?", (user_id, player))
         elif role != "viewer":
@@ -899,7 +945,8 @@ def api_watch(r):
         for t in con.execute("SELECT * FROM tournaments t WHERE created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
                              "AND g.updated > ?) ORDER BY id DESC LIMIT 2", (now - WATCH_HOURS * 3600,) * 2).fetchall():
             cups.append(tournament_out(con, t, {"admin": 0, "inviter": -1, "id": None}))
-            del cups[-1]["mine"]
+            for key in ("mine", "writes", "writers", "owner"):  # wer eintragen darf, geht Zuschauer nichts an
+                del cups[-1][key]
             cups[-1]["tablets"] = [x and {"name": x["name"]} for x in cups[-1]["tablets"]]
             if screen:  # der Sieger bleibt eine halbe Stunde stehen, danach kommt wieder das Pausenbild
                 last = con.execute("SELECT max(updated) FROM games WHERE tournament = ?", (t["id"],)).fetchone()[0] or t["created"]
@@ -1214,23 +1261,110 @@ def ensure_players(con, ids):
         raise ApiError(409, "Einer der Spieler wurde inzwischen gelöscht. Bitte die Seite neu laden.")
 
 
-GAMES = ("SELECT g.*, t.name AS tournament_name, (SELECT u.name FROM json_each(t.tablets) j JOIN users u ON u.id = j.value WHERE j.key = g.board - 1) AS board_name "
+GAMES = ("SELECT g.*, t.name AS tournament_name, (SELECT u.name FROM json_each(t.tablets) j JOIN users u ON u.id = j.value WHERE j.key = g.board - 1) AS board_name, "
+         "t.id AS cup, t.created_by AS cup_by, t.writers AS cup_writers, t.tablets AS cup_tablets, (SELECT name FROM users WHERE id = CASE WHEN t.id IS NULL THEN g.created_by ELSE t.created_by END) AS owner "
          "FROM games g LEFT JOIN tournaments t ON t.id = g.tournament ")
 
 
+def owner_of(g):
+    """Ein Turnierspiel gehört zum Turnier, egal wer es gestartet hat."""
+    return g["cup_by"] if g["cup"] else g["created_by"]
+
+
+def is_fresh(g):
+    return g["updated"] > time.time() - TABLET_FIX
+
+
 def owns_game(g, user):
-    """Abbrechen und nachträglich korrigieren darf, wer das Spiel angelegt hat, und jeder Admin. Mitschreiben dürfen alle.
-    Am Wandtablet steht jeder: Abbrechen geht dort nur bei eigenen Spielen, Korrigieren nur kurz nach dem Ende."""
+    """Abbrechen, Spieler ändern und später noch korrigieren darf, wer das Spiel (oder sein Turnier) angelegt hat, und jeder Admin.
+    Am Wandtablet steht jeder: Dort geht das nur bei Spielen, die dort angelegt wurden, und nur bis kurz nach dem Ende."""
     if role_of(user) == "tablet":
-        fresh = g["updated"] > time.time() - TABLET_FIX
-        return fresh if g["status"] == "done" else g["created_by"] == user["id"] and (fresh or g["status"] == "open")
-    return may_edit(user, g["created_by"])
+        return g["created_by"] == user["id"] and (g["status"] == "open" or is_fresh(g))
+    return may_edit(user, owner_of(g))
+
+
+def may_enter(user, owner, writers, players, linked=()):
+    """Würfe eintragen dürfen der Ersteller, jeder Admin, die bestimmten Schreiber und das Wandtablet, zu dem das Spiel gehört."""
+    role = role_of(user)
+    if role == "tablet":
+        return user["id"] in linked
+    if role in ("viewer", "admin"):
+        return role == "admin"
+    if owner == user["id"]:
+        return True
+    writers = json.loads(writers)
+    return user["player"] in players if writers == "players" else isinstance(writers, list) and user["id"] in writers
+
+
+def may_write(g, user):
+    linked = [g["created_by"], g["tablet"], *(json.loads(g["cup_tablets"]) if g["cup"] else [])]
+    return may_enter(user, owner_of(g), g["cup_writers"] if g["cup"] else g["writers"], game_players(json.loads(g["config"]), json.loads(g["events"])), linked)
+
+
+def may_change(g, user):
+    """Darf jetzt gerade eintragen: im laufenden Spiel, kurz nach dem Ende auch noch korrigieren."""
+    return may_write(g, user) and (g["status"] == "open" or g["status"] == "done" and is_fresh(g) or owns_game(g, user))
+
+
+def writer_people(con):
+    """Wer sich als Schreiber eignet. Admins fehlen, sie dürfen ohnehin immer."""
+    return con.execute("SELECT id, name FROM users WHERE admin = 0 AND inviter >= 0 AND active = 1 ORDER BY name COLLATE NOCASE").fetchall()
+
+
+def wanted_writers(con, r):
+    wanted = r.data.get("writers", [])
+    if wanted == "players":
+        return json.dumps(wanted)
+    if not isinstance(wanted, list) or not all(map(is_id, wanted)) or len(set(wanted)) < len(wanted):
+        raise ApiError(400, "Bitte auswählen, wer eintragen darf.")
+    if set(wanted) - {p["id"] for p in writer_people(con)} - {r.user["id"]}:
+        raise ApiError(400, "Eine der ausgewählten Personen kann nicht eintragen. Bitte neu auswählen.")
+    return json.dumps(wanted)
+
+
+def forget_user(con, user_id):
+    """Nummern gelöschter Zugänge können neu vergeben werden: Der Nächste soll nichts davon erben."""
+    for table, column in (("games", "writers"), ("tournaments", "writers"), ("tournaments", "tablets")):
+        for row in con.execute(f"SELECT id, {column} FROM {table} WHERE {column} <> '[]'").fetchall():
+            stored = json.loads(row[1])
+            if user_id in stored:
+                kept = [None if x == user_id else x for x in stored] if column == "tablets" else [x for x in stored if x != user_id]
+                con.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (json.dumps(kept), row[0]))
+    con.execute("UPDATE games SET tablet = NULL WHERE tablet = ?", (user_id,))
+
+
+def api_writers(r):
+    with database() as con:
+        return {"people": [dict(p) for p in writer_people(con) if p["id"] != r.user["id"]]}
+
+
+def api_game_writers(r):
+    with database(write=True) as con:
+        g = find_game(con, r)
+        if role_of(r.user) == "tablet" or not owns_game(g, r.user):
+            raise ApiError(403, "Das bestimmt nur, wer das Spiel angelegt hat, oder ein Admin.")
+        if g["cup"]:
+            raise ApiError(409, "Bei einem Turnierspiel gilt, was im Turnier eingestellt ist.")
+        con.execute("UPDATE games SET writers = ? WHERE id = ?", (wanted_writers(con, r), g["id"]))
+        return game_out(find_game(con, r), r.user)
+
+
+def api_tournament_writers(r):
+    with database(write=True) as con:
+        t = find_tournament(con, r)
+        if not may_edit(r.user, t["created_by"]):
+            raise ApiError(403, "Das bestimmt nur, wer das Turnier angelegt hat, oder ein Admin.")
+        con.execute("UPDATE tournaments SET writers = ? WHERE id = ?", (wanted_writers(con, r), t["id"]))
+        return tournament_out(con, find_tournament(con, r), r.user)
 
 
 def game_out(g, user, events=True):
-    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board", "board_name")}
+    out = {key: g[key] for key in ("id", "mode", "status", "rev", "started", "updated", "tournament", "tournament_name", "match", "board", "board_name", "owner")}
     out["config"], out["result"] = json.loads(g["config"]), json.loads(g["result"])
-    out["mine"], out["deletable"] = owns_game(g, user), may_edit(user, g["created_by"])
+    out["mine"], out["deletable"] = owns_game(g, user), may_edit(user, owner_of(g))
+    out["writes"] = may_change(g, user)
+    if out["deletable"]:
+        out["writers"] = json.loads(g["writers"])
     if events:
         out["events"] = json.loads(g["events"])
     return out
@@ -1270,6 +1404,9 @@ def api_game_create(r):
             if (not isinstance(match, str) or not MATCH.fullmatch(match) or mode != t["mode"] or len(teams) != 2
                     or sorted(config["players"]) != sorted(teams[0] + teams[1])):
                 raise ApiError(400, "Diese Paarung gehört nicht zum Turnier.")
+            if not may_enter(r.user, t["created_by"], t["writers"], config["players"], json.loads(t["tablets"])):
+                raise ApiError(403, "Dieses Wandtablet ist mit dem Turnier nicht verknüpft." if role_of(r.user) == "tablet"
+                               else "In diesem Turnier starten nur der Ersteller, ein Admin und wer dafür bestimmt ist die Spiele.")
             # Tippen zwei Geräte gleichzeitig auf "Spiel starten", landen beide im selben Spiel.
             for g in con.execute("SELECT id, config FROM games WHERE tournament = ? AND match = ? AND status = 'open'", (tournament, match)):
                 if set(json.loads(g["config"])["players"]) == set(config["players"]):
@@ -1287,8 +1424,11 @@ def api_game_create(r):
                 config["teams"] = teams
         else:
             match = None
-        new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match, board) VALUES(?,?,?,?,?,?,?,?)",
-                          (mode, json.dumps(config), r.user["id"], now, now, tournament, match, board)).lastrowid
+            if "games" not in rights_of(r.user):
+                raise ApiError(403, RIGHTS["games"])
+        writers = wanted_writers(con, r) if tournament is None and role_of(r.user) != "tablet" else "[]"
+        new = con.execute("INSERT INTO games(mode, config, created_by, started, updated, tournament, match, board, writers) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (mode, json.dumps(config), r.user["id"], now, now, tournament, match, board, writers)).lastrowid
     return {"id": new}
 
 
@@ -1296,7 +1436,7 @@ def api_game_get(r):
     with database() as con:
         g = find_game(con, r)
     if r.query.get("rev") == str(g["rev"]):
-        return {"rev": g["rev"], "same": True}
+        return {"rev": g["rev"], "same": True, "writes": may_change(g, r.user)}
     return game_out(g, r.user)
 
 
@@ -1321,37 +1461,42 @@ def api_game_save(r):
     result = check_result(r.data.get("result", {}))
     with database(write=True) as con:
         g = find_game(con, r)
+        if not may_write(g, r.user):
+            raise ApiError(403, "Dieses Spiel gehört nicht zu diesem Wandtablet. Hier kannst du nur zusehen." if role_of(r.user) == "tablet"
+                           else "Du siehst hier nur zu. Eintragen darf, wer das Spiel angelegt hat, ein Admin und wer dafür bestimmt ist.")
         if r.data.get("rev") != g["rev"]:
             raise ApiError(409, "Das Spiel lief auf einem anderen Gerät weiter. Bitte den letzten Wurf prüfen.", game=game_out(g, r.user))
         # Gilt in beide Richtungen: Sonst könnte jeder ein abgebrochenes Spiel wieder öffnen.
         if (status == "aborted") != (g["status"] == "aborted") and not owns_game(g, r.user):
             raise ApiError(403, "Abbrechen oder wieder öffnen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
-        if status == "aborted" and role_of(r.user) == "tablet" and g["created_by"] != r.user["id"]:
-            raise ApiError(403, "Am Tablet lassen sich nur Spiele abbrechen, die dort angelegt wurden.")
         # Nach dem Sieg um die Plätze weiterspielen darf jeder, der mitschreibt: einmal, und nur angehängt.
         old = json.loads(g["events"])
         plays_on = (g["status"] == "done" and status != "aborted" and g["mode"] == "x01" and PLAY_ON not in old
                     and events[:len(old) + 1] == old + [PLAY_ON])
-        if g["status"] != "open" and not plays_on and not owns_game(g, r.user):
+        if g["status"] != "open" and not plays_on and not may_change(g, r.user):
             raise ApiError(403, "Am Tablet lässt sich ein Spiel nur in den ersten 10 Minuten nach dem Ende korrigieren." if role_of(r.user) == "tablet"
-                           else "Ein beendetes Spiel ändert nur noch, wer es angelegt hat, oder ein Admin.")
+                           else "Nach 10 Minuten ändert ein beendetes Spiel nur noch, wer es angelegt hat, oder ein Admin.")
         if g["tournament"] and any(isinstance(e, dict) for e in events):
             raise ApiError(400, "In einem Turnierspiel bleiben die Spieler fest.")
+        crew = lambda changes: [e for e in changes if isinstance(e, dict) and e["t"] in ("add", "rm", "order")]
+        if crew(events) != crew(old) and not owns_game(g, r.user):
+            raise ApiError(403, "Spieler ändern darf nur, wer das Spiel angelegt hat, oder ein Admin.")
         config = json.loads(g["config"])
         before = game_players(config, old)
         ensure_players(con, set(game_players(config, events)) - set(before))
         con.execute("UPDATE games SET events = ?, status = ?, result = ?, rev = rev + 1, updated = ? WHERE id = ?",
                     (json.dumps(events, separators=(",", ":")), status, json.dumps(result), int(time.time()), g["id"]))
-        mine = owns_game(find_game(con, r), r.user)
+        saved = find_game(con, r)
+        mine, writes = owns_game(saved, r.user), may_change(saved, r.user)
     if g["status"] != "open" and not plays_on:
         audit(r, "beendetes_spiel_geaendert", id=g["id"], stand=status)
-    return {"rev": g["rev"] + 1, "mine": mine}
+    return {"rev": g["rev"] + 1, "mine": mine, "writes": writes}
 
 
 def api_game_delete(r):
     with database(write=True) as con:
         g = find_game(con, r)
-        if not may_edit(r.user, g["created_by"]):
+        if not may_edit(r.user, owner_of(g)):
             raise ApiError(403, "Löschen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
         con.execute("DELETE FROM games WHERE id = ?", (g["id"],))
     audit(r, "spiel_geloescht", id=r.arg)
@@ -1388,6 +1533,12 @@ def tournament_out(con, t, user):
     out = {key: t[key] for key in ("id", "name", "kind", "mode", "legs", "boards", "created")}
     out.update(third=bool(t["third"]), doubles=bool(t["doubles"]), config=json.loads(t["config"]), players=json.loads(t["players"]),
                walkovers=json.loads(t["walkovers"]), mine=may_edit(user, t["created_by"]))
+    # writes: darf jede Paarung eintragen. Bei "players" gilt es nur für die eigenen Spiele, das prüft die Seite je Paarung.
+    writers = json.loads(t["writers"])
+    out["writes"] = may_enter(user, t["created_by"], t["writers"], (), json.loads(t["tablets"]))
+    out["writers"] = writers if out["mine"] or writers == "players" else []
+    owner = con.execute("SELECT name FROM users WHERE id = ?", (t["created_by"],)).fetchone()
+    out["owner"] = owner and owner["name"]
     names = {x["id"]: x["name"] for x in tablets(con)}
     linked = (json.loads(t["tablets"]) + [None] * t["boards"])[:t["boards"]]
     out["tablets"] = [{"id": x, "name": names[x]} if x in names else None for x in linked]  # entfernte Tablets fallen weg
@@ -1460,9 +1611,9 @@ def api_tournament_create(r):
     del config["players"]
     with database(write=True) as con:
         ensure_players(con, players)
-        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, boards, tablets, players, created_by, created) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles), boards, wanted_tablets(con, r, boards),
+        new = con.execute("INSERT INTO tournaments(name, kind, mode, config, legs, third, doubles, boards, tablets, writers, players, created_by, created) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (name, kind, mode, json.dumps(config), legs, int(kind == "ko" and r.data.get("third") is True), int(doubles), boards, wanted_tablets(con, r, boards), wanted_writers(con, r),
                            json.dumps(players), r.user["id"], int(time.time()))).lastrowid
     return {"id": new}
 
@@ -1500,21 +1651,22 @@ def api_tournament_delete(r):
 # ---------- Verwaltung ----------
 
 def api_admin(r):
-    """Zugänge sieht nur der Admin, offene Einladungen jeder, der einladen darf."""
+    """Zugänge sieht nur der Admin, alles andere, wer den Haken dafür hat."""
+    rights = rights_of(r.user)
     with database() as con:
         logins = dict(con.execute("SELECT user_id, count(*) FROM sessions WHERE expires > ? GROUP BY user_id", (time.time(),)).fetchall())
-        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "board": u["board"], "active": bool(u["active"]), "last_login": u["last_login"], "logins": logins.get(u["id"], 0), "own": u["id"] == r.user["id"]}
+        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "rights": rights_of(u), "board": u["board"], "active": bool(u["active"]), "last_login": u["last_login"], "logins": logins.get(u["id"], 0), "own": u["id"] == r.user["id"]}
                  for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
-        invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
+        invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "rights": rights_of(i), "expires": i["expires"],
                     "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
                    con.execute("SELECT * FROM invites WHERE user_id IS NULL AND expires > ? AND (? OR admin = 0 AND inviter <= 0) ORDER BY id",
-                               (time.time(), r.user["admin"]))]
-        requests, key = [dict(q) for q in open_requests(con)], request_key(con)
+                               (time.time(), r.user["admin"]))] if "invite" in rights else []
+        requests, key = ([dict(q) for q in open_requests(con)], request_key(con)) if "invite" in rights else ([], None)
         watch, until = watch_key(con) if may_watch_link(r.user) else None, watch_until(con)
         screen = screen_key(con) if r.user["admin"] else None
         venue = load_setting(con, "vereinsheim", None)
         visits = [{**{key: v[key] for key in ("id", "club", "occasion", "day", "clock", "note")}, "path": f"/#verein={v['token']}", "base": PUBLIC_URL,
-                   "mine": bool(r.user["admin"]) or v["created_by"] == r.user["id"]} for v in open_visits(con)]
+                   "mine": bool(r.user["admin"]) or v["created_by"] == r.user["id"]} for v in open_visits(con)] if "visits" in rights else []
     link = {"path": f"/#anfrage={key}", "base": PUBLIC_URL} if key else None
     return {"users": users, "invites": invites, "requests": requests, "request_link": link, "venue": venue, "visits": visits,
             "screen_link": {"path": f"/#bildschirm={screen}", "base": PUBLIC_URL} if screen else None,
@@ -1544,6 +1696,7 @@ def open_invite(con, r):
 
 def api_invite_create(r):
     role, player = wanted_role(r), r.data.get("player")
+    rights = wanted_rights(r, role)
     with database(write=True) as con:
         if player is not None:
             row = free_player(con, r, player)
@@ -1551,7 +1704,7 @@ def api_invite_create(r):
         else:
             name, last, club, nick, _ = person(r.data)
             ensure_player_name_free(con, name, nick=nick)
-        link = create_invite(con, name, role, player_id=player, creator=r.user["id"], last=last, club=club, nick=nick)
+        link = create_invite(con, name, role, player_id=player, creator=r.user["id"], last=last, club=club, nick=nick, rights=rights)
     audit(r, "einladung_erstellt", name=name, rolle=role)
     return link
 
@@ -1561,7 +1714,7 @@ def api_invite_renew(r):
     with database(write=True) as con:
         row = open_invite(con, r)
         con.execute("DELETE FROM invites WHERE id = ?", (row["id"],))
-        link = create_invite(con, row["name"], role_of(row), player_id=row["player_id"], creator=r.user["id"], last=row["last"], club=row["club"], nick=row["nick"])
+        link = create_invite(con, row["name"], role_of(row), player_id=row["player_id"], creator=r.user["id"], last=row["last"], club=row["club"], nick=row["nick"], rights=row["rights"])
     audit(r, "einladung_erneuert", name=row["name"])
     return link
 
@@ -1619,13 +1772,14 @@ def api_user_update(r):
             role = wanted_role(r)
             if role_of(user) == "tablet":
                 raise ApiError(400, "Ein Wandtablet behält seine Rolle.")
-            rank = list(ROLES)
-            if rank.index(role) < rank.index(role_of(user)):
-                drop_links_by(con, user["id"])
+            rights = wanted_rights(r, role)
             if role != "viewer":
                 ensure_own_player(con, user)
-            con.execute("UPDATE users SET admin = ?, inviter = ? WHERE id = ?", (*ROLES[role], user["id"]))
-            audit(r, "rolle_gesetzt", ziel=user["username"], rolle=role)
+            con.execute("UPDATE users SET admin = ?, inviter = ?, rights = ? WHERE id = ?", (*ROLES[role], rights, user["id"]))
+            now = other_user(con, r)
+            if set(MANAGE) & (set(rights_of(user)) - set(rights_of(now))) or user["admin"] and not now["admin"]:
+                drop_links_by(con, user["id"])
+            audit(r, "rolle_gesetzt", ziel=user["username"], rolle=role, funktionen=",".join(rights_of(now)))
         if isinstance(r.data.get("active"), bool):
             con.execute("UPDATE users SET active = ? WHERE id = ?", (int(r.data["active"]), user["id"]))
             audit(r, "active_gesetzt", ziel=user["username"], wert=r.data["active"])
@@ -1651,6 +1805,7 @@ def api_user_delete(r):
         user = other_user(con, r)
         drop_links_by(con, user["id"])
         con.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+        forget_user(con, user["id"])
     audit(r, "zugang_geloescht", ziel=user["username"])
     return {}
 
@@ -1721,6 +1876,8 @@ def api_game_send(r):
     """Ein laufendes Spiel an ein freies Wandtablet schicken. Es öffnet sich dort beim nächsten Nachfragen."""
     with database(write=True) as con:  # Schreibsperre: sonst könnten zwei Spiele zugleich an dasselbe Tablet gehen
         g = find_game(con, r)
+        if not may_write(g, r.user):
+            raise ApiError(403, "Schicken darf nur, wer in diesem Spiel auch eintragen darf.")
         tablet = next((t for t in tablets(con) if t["id"] == r.data.get("tablet")), None)
         if not tablet:
             raise ApiError(404, "Dieses Wandtablet gibt es nicht mehr.")
@@ -1731,6 +1888,7 @@ def api_game_send(r):
             raise ApiError(409, f"„{tablet['name']}“ ist gerade nicht erreichbar.")
         if state == "busy" and game != g["id"]:
             raise ApiError(409, f"„{tablet['name']}“ ist belegt, dort läuft schon ein Spiel.")
+        con.execute("UPDATE games SET tablet = ? WHERE id = ?", (tablet["id"], g["id"]))  # ab jetzt darf dort eingetragen werden
         if state == "free":
             with tablet_lock:
                 tablet_sent[tablet["id"]] = (g["id"], time.time())
@@ -1920,7 +2078,8 @@ TEMP = "zwischenablage-"
 # Zurückgespielte Tabellen, Eltern vor Kindern. Anmeldungen und Einladungen einer Sicherung gelten nie.
 RESTORED = ("users", "players", "tournaments", "games", "requests", "pictures", "settings", "visits")
 JSON_COLUMNS = {("games", "config"): dict, ("games", "events"): list, ("games", "result"): dict, ("tournaments", "config"): dict,
-                ("tournaments", "players"): list, ("tournaments", "walkovers"): dict, ("settings", "value"): object}
+                ("tournaments", "players"): list, ("tournaments", "walkovers"): dict, ("settings", "value"): object,
+                ("tournaments", "tablets"): list, ("tournaments", "writers"): (list, str), ("games", "writers"): (list, str), ("users", "rights"): list}
 NOT_A_BACKUP = "Das ist keine gültige Sicherung von Dartsboard. Es wurde nichts geändert."
 
 
@@ -1966,6 +2125,8 @@ def valid_row(table, kinds, row):
     for (name, kind), value in zip(kinds.items(), row):
         if value is not None and not isinstance(value, {"INTEGER": int, "TEXT": str, "BLOB": bytes}[kind]):
             return False
+        if (table, name) == ("users", "rights") and value is None:
+            continue
         if (table, name) in JSON_COLUMNS and not isinstance(json.loads(value), JSON_COLUMNS[table, name]):
             return False
     values = dict(zip(kinds, row))
@@ -2113,15 +2274,15 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/watch", api_watch, "all"),
     ("POST", r"/api/visit", api_visit, "all"),
     ("PUT", r"/api/admin/venue", api_venue_save, "admin"),
-    ("POST", r"/api/admin/visits", api_visit_create, "inviter"),
-    ("PUT", r"/api/admin/visits/([0-9]{1,15})", api_visit_update, "inviter"),
-    ("DELETE", r"/api/admin/visits/([0-9]{1,15})", api_visit_delete, "inviter"),
-    ("POST", r"/api/admin/watch-key", api_watch_key_new, "host"),
-    ("PUT", r"/api/admin/watch-key", api_watch_key_days, "host"),
-    ("DELETE", r"/api/admin/watch-key", api_watch_key_off, "host"),
+    ("POST", r"/api/admin/visits", api_visit_create, "visits"),
+    ("PUT", r"/api/admin/visits/([0-9]{1,15})", api_visit_update, "visits"),
+    ("DELETE", r"/api/admin/visits/([0-9]{1,15})", api_visit_delete, "visits"),
+    ("POST", r"/api/admin/watch-key", api_watch_key_new, "watch"),
+    ("PUT", r"/api/admin/watch-key", api_watch_key_days, "watch"),
+    ("DELETE", r"/api/admin/watch-key", api_watch_key_off, "watch"),
     ("POST", r"/api/admin/screen-key", api_screen_key_new, "admin"),
     ("DELETE", r"/api/admin/screen-key", api_screen_key_off, "admin"),
-    ("POST", r"/api/players", api_player_create, "player"),
+    ("POST", r"/api/players", api_player_create, "players"),
     ("PUT", r"/api/players/([0-9]{1,15})", api_player_update, "player"),
     ("DELETE", r"/api/players/([0-9]{1,15})", api_player_delete, "player"),
     *((method, rf"/api/players/([0-9]{{1,15}})/{kind}", functools.partial(func, kind), "user" if method == "GET" else "player")
@@ -2136,12 +2297,12 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("DELETE", r"/api/games/([0-9]{1,15})", api_game_delete, "player"),
     ("GET", r"/api/stats", api_stats, "user"),
     ("GET", r"/api/tournaments", api_tournaments, "user"),
-    ("POST", r"/api/tournaments", api_tournament_create, "player"),
+    ("POST", r"/api/tournaments", api_tournament_create, "tournaments"),
     ("GET", r"/api/tournaments/([0-9]{1,15})", api_tournament_get, "user"),
     ("PUT", r"/api/tournaments/([0-9]{1,15})/walkover", api_walkover, "player"),
     ("PUT", r"/api/tournaments/([0-9]{1,15})/boards", api_tournament_boards, "player"),
     ("DELETE", r"/api/tournaments/([0-9]{1,15})", api_tournament_delete, "player"),
-    ("GET", r"/api/admin", api_admin, "inviter"),
+    ("GET", r"/api/admin", api_admin, "manage"),
     ("GET", r"/api/admin/device", api_device, "admin"),
     ("GET", r"/api/admin/update", api_update, "admin"),
     ("POST", r"/api/admin/backup", api_backup, "admin"),
@@ -2151,15 +2312,18 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
     ("POST", r"/api/admin/request-key", api_request_key_new, "admin"),
     ("DELETE", r"/api/admin/request-key", api_request_key_off, "admin"),
-    ("POST", r"/api/admin/requests/([0-9]{1,15})/approve", api_request_approve, "inviter"),
-    ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "inviter"),
+    ("POST", r"/api/admin/requests/([0-9]{1,15})/approve", api_request_approve, "invite"),
+    ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "invite"),
     ("POST", r"/api/admin/tablets", api_tablet_create, "admin"),
     ("GET", r"/api/tablet/cups", api_tablet_cups, "user"),
     ("GET", r"/api/tablets", api_tablets, "player"),
-    ("POST", r"/api/games/([0-9]{1,15})/tablet", api_game_send, "player"),
-    ("POST", r"/api/admin/invites", api_invite_create, "inviter"),
-    ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "inviter"),
-    ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
+    ("POST", r"/api/games/([0-9]{1,15})/tablet", api_game_send, "tablet"),
+    ("GET", r"/api/writers", api_writers, "player"),
+    ("PUT", r"/api/games/([0-9]{1,15})/writers", api_game_writers, "player"),
+    ("PUT", r"/api/tournaments/([0-9]{1,15})/writers", api_tournament_writers, "player"),
+    ("POST", r"/api/admin/invites", api_invite_create, "invite"),
+    ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "invite"),
+    ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "invite"),
     ("PUT", r"/api/admin/users/([0-9]{1,15})", api_user_update, "admin"),
     ("DELETE", r"/api/admin/users/([0-9]{1,15})", api_user_delete, "admin"),
     ("POST", r"/api/admin/users/([0-9]{1,15})/logout", api_user_logout, "admin"),
@@ -2231,7 +2395,7 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             self.token, self.session = match[1], token_hash(match[1])
             with database() as con:
-                self.user = con.execute("SELECT u.*, s.expires, s.idle FROM sessions s JOIN users u ON u.id = s.user_id "
+                self.user = con.execute("SELECT u.*, s.expires, s.idle, (SELECT id FROM players WHERE user_id = u.id) AS player FROM sessions s JOIN users u ON u.id = s.user_id "
                                         "WHERE s.token = ? AND s.expires > ? AND u.active = 1",
                                         (self.session, time.time())).fetchone()
 
@@ -2268,16 +2432,16 @@ class Handler(BaseHTTPRequestHandler):
             self.data = {} if method == "GET" or func is api_restore else self.parse(self.rfile.read(self.body_length(MAX_BODY if self.user else 16384)))
             if role != "all" and not self.user:
                 raise ApiError(401, "Bitte zuerst anmelden.")
-            if role == "player" and role_of(self.user) == "viewer":
+            if role in ("player", *ROLE_RIGHTS["user"]) and role_of(self.user) == "viewer":
                 raise ApiError(403, "Als Zuschauer kannst du nur zusehen. Zum Mitspielen gibt dir ein Admin eine andere Rolle.")
             if role != "all" and method != "GET" and role_of(self.user) == "tablet" and func not in TABLET_WRITES:
                 raise ApiError(403, "Das geht am Wandtablet nicht. Bitte dafür das eigene Handy nehmen.")
-            if role == "host" and not may_watch_link(self.user):
-                raise ApiError(403, "Den Zuschauer-Link darfst du nicht verwalten. Das Recht dazu gibt dir ein Admin.")
+            if role in RIGHTS and role not in rights_of(self.user):
+                raise ApiError(403, f"{RIGHTS[role]} Das Recht dazu gibt dir ein Admin.")
             if role == "admin" and not self.user["admin"]:
                 raise ApiError(403, "Das darf nur der Admin.")
-            if role == "inviter" and not may_invite(self.user):
-                raise ApiError(403, "Du darfst noch niemanden einladen. Das Recht dazu gibt dir ein Admin.")
+            if role == "manage" and not set(MANAGE) & set(rights_of(self.user)):
+                raise ApiError(403, "In die Verwaltung kommst du nur mit einem Recht, das dir ein Admin gibt.")
             # Als Nutzung zählen Eingaben und das Öffnen der Seite. Was eine offene Seite von selbst nachlädt, zählt nicht.
             if self.user and (func is api_state or method != "GET" and role != "all"):
                 self.keep_session()

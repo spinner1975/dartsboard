@@ -144,6 +144,9 @@ function outcome(g, winners) {
   return names.length > 1 ? `Unentschieden: ${names.join(' und ')}` : `${names[0]} ${g.config.teams ? 'gewinnen' : 'gewinnt'}`;
 }
 const gameKind = g => (g.mode === 'x01' ? String(g.config.start) : g.mode === 'cricket' && g.config.random ? 'Cricket mit Zufallszahlen' : MODES[g.mode]);
+/** Hat der angemeldete Benutzer den Haken für diese Funktion? Entscheiden tut immer der Server. */
+const can = right => !!user && user.rights.includes(right);
+const mayManage = () => ['invite', 'visits', 'watch'].some(can);
 const gameTitle = g => gameKind(g) + (g.tournament_name ? `, ${g.tournament_name}` : '') + (g.board ? `, ${g.board_name || `Scheibe ${g.board}`}` : '');
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 
@@ -159,7 +162,7 @@ function page(current, title, ...body) {
         await api('GET', 'state'); // ohne Verbindung lieber eine Meldung als eine leere Seite
         location.reload();
       })), lookButton()) : h('div', { class: 'account' }, user.admin && updateSign(), h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
-        user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
+        mayManage() && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
 }
@@ -351,11 +354,12 @@ async function viewHome() {
   const running = h('section'), waiting = h('div'), cups = h('section');
   const card = (preset, big, small) => h('a', { class: 'mode', href: '#neu/' + preset }, h('strong', {}, big), small && h('span', {}, small));
   page('#', '', installHint(), waiting, cups, running,
-    h('section', {}, h('h2', {}, 'Neues Spiel'),
+    !can('games') && h('p', { class: 'quiet' }, 'Eigene Spiele anlegen darfst du nicht. Laufende Spiele und Turniere kannst du öffnen und dabei zusehen.'),
+    can('games') && h('section', {}, h('h2', {}, 'Neues Spiel'),
       h('div', { class: 'starts' }, [301, 501, 701, 1001].map(n => card('x01-' + n, String(n)))),
       h('div', { class: 'modes' }, card('cricket', 'Cricket', '15 bis 20 und Bull'), card('zufall', 'Zufalls-Cricket', 'Sechs ausgeloste Zahlen und Bull'))),
-    !user.tablet && h('section', {}, h('h2', {}, 'Turnier'), h('div', { class: 'modes' }, h('a', { class: 'mode', href: '#turnier-neu' }, h('strong', {}, 'Neues Turnier'), h('span', {}, 'K.-o. oder jeder gegen jeden')))),
-    h('section', {}, h('h2', {}, 'Training'), h('div', { class: 'modes three' },
+    can('tournaments') && h('section', {}, h('h2', {}, 'Turnier'), h('div', { class: 'modes' }, h('a', { class: 'mode', href: '#turnier-neu' }, h('strong', {}, 'Neues Turnier'), h('span', {}, 'K.-o. oder jeder gegen jeden')))),
+    can('games') && h('section', {}, h('h2', {}, 'Training'), h('div', { class: 'modes three' },
       card('shanghai', 'Shanghai', 'Jede Runde eine andere Zahl'), card('clock', 'Around the Clock', 'Von 1 bis 20 der Reihe nach'),
       card('fox', 'Fuchsjagd', 'Die Jäger holen den Fuchs ein'))));
   await fillHome(waiting, cups, running);
@@ -377,7 +381,7 @@ async function fillHome(waiting, cups, running, quiet = false) {
       const game = Stats.load(g);
       return h('a', { href: '#spiel/' + g.id }, h('strong', {}, gameTitle(g)),
         h('span', {}, game.sides().map(p => `${sideName(g, p.id)} ${{ x01: p.left, cricket: p.points, shanghai: p.points }[g.mode] ?? game.summary(p)}`).join(', ')),
-        h('em', {}, 'Weiterspielen'));
+        h('em', {}, !g.writes ? 'Zuschauen' : g.mine || user.tablet ? 'Weiterspielen' : 'Du darfst eintragen'));
     })));
   } catch (e) { if (user && !quiet) toast(e.message, true); }
 }
@@ -593,10 +597,38 @@ function lineup(get, on, mark = () => '') {
     on.add(res.id);
     render();
   }) }, name, last, h('button', { class: 'btn' }, 'Anlegen'));
-  return { el: h('div', {}, list, pool, create), render };
+  return { el: h('div', {}, list, pool, can('players') && create), render };
 }
 
 // ---------- Neues Spiel ----------
+
+/** Spieler nachladen, die ein anderes Gerät inzwischen angelegt hat. */
+async function meet(ids) {
+  if (ids.every(id => players.some(p => p.id === id))) return;
+  const state = await api('GET', 'state');
+  if (state.user) ({ user, players } = state);
+}
+const crewOf = g => [...g.config.players, ...g.events.filter(e => e.t === 'add').map(e => e.p)];
+
+// Wer außer dem Ersteller Würfe eintragen darf
+const WRITERS_HINT = { own: 'Alle anderen sehen nur zu. Admins und das Wandtablet, an dem gespielt wird, dürfen immer eintragen.',
+  some: 'Sie dürfen Würfe eintragen und zurücknehmen, aber nichts abbrechen oder löschen. Mitspielen müssen sie nicht.',
+  players: 'Jeder mit eigenem Zugang darf in den Spielen eintragen, in denen er selbst mitspielt.' };
+/** Auswahl „Wer darf eintragen?“. Erscheint nur, wenn es außer den Admins noch jemanden mit Zugang gibt. */
+function writersPicker(value = [], owner = '', changed = () => {}) {
+  const el = h('div', { class: 'links' }), more = h('div', { class: 'links' }), picked = new Set(Array.isArray(value) ? value : []);
+  let people = [], kind = value === 'players' ? 'players' : picked.size ? 'some' : 'own';
+  const get = () => (kind === 'players' ? 'players' : kind === 'some' ? people.filter(p => picked.has(p.id)).map(p => p.id) : []);
+  const detail = () => more.replaceChildren(...(kind === 'some' ? people.map(p => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picked.has(p.id),
+    onchange: ev => { picked[ev.target.checked ? 'add' : 'delete'](p.id); changed(get()); } }), h('span', {}, p.name))) : []), h('p', { class: 'quiet' }, WRITERS_HINT[kind]));
+  api('GET', 'writers').then(res => {
+    ({ people } = res);
+    if (!people.length) return;
+    detail();
+    el.replaceChildren(choice('Wer darf eintragen?', [['own', owner && owner !== user.name ? `Nur ${owner}` : 'Nur ich'], ['some', 'Ausgewählte'], ['players', 'Alle Mitspieler']], kind, v => { kind = v; detail(); changed(get()); }), more);
+  }).catch(() => {});
+  return { el, value: () => (people.length ? get() : value) };
+}
 
 // Ein Spiel an ein Wandtablet schicken
 const TABLET_STATE = { free: '', busy: ' (belegt)', off: ' (nicht erreichbar)' };
@@ -607,10 +639,11 @@ async function sendGame(id, tablet) {
 }
 /** Knopf im laufenden Spiel, erscheint nur, wenn es Wandtablets gibt. */
 function sendButton(id, close) {
+  if (!can('tablet')) return null;
   const el = button('An Wandtablet schicken', attempt(async () => {
     const tablets = await loadTablets();
     close();
-    const box = dialog('An Wandtablet schicken', h('p', { class: 'quiet' }, 'Das Spiel öffnet sich dort von selbst. Hier kannst du weiter zusehen und auch eintragen.'),
+    const box = dialog('An Wandtablet schicken', h('p', { class: 'quiet' }, 'Das Spiel öffnet sich dort von selbst, und dort darf dann jeder eintragen. Hier geht es auch weiter.'),
       h('div', { class: 'stack' }, tablets.map(t => button(t.name + (t.game === id ? ' (zeigt dieses Spiel)' : TABLET_STATE[t.state]), attempt(async () => { await sendGame(id, t.id); box.close(); }), 'wide', { disabled: t.state !== 'free' }))));
   }), 'wide', { hidden: true });
   loadTablets().then(list => { el.hidden = !list.length; }).catch(() => {});
@@ -660,13 +693,14 @@ function viewSetup(preset) {
   let place = 0, placesShown = '';
   const places = h('div', { class: 'options' });
   const drawPlaces = async () => {
-    const tablets = await loadTablets(), key = JSON.stringify(tablets);
+    const tablets = can('tablet') ? await loadTablets() : [], key = JSON.stringify(tablets);
     if (key === placesShown) return;
     placesShown = key;
     if (!tablets.some(t => t.id === place && t.state === 'free')) place = 0;
     places.replaceChildren(...(tablets.length ? [choice('Spielen an', [[0, 'Diesem Gerät'], ...tablets.map(t => [t.id, t.name + TABLET_STATE[t.state], t.state !== 'free'])], place, v => { place = v; })] : []));
   };
   drawPlaces().catch(() => {});
+  const writers = user.tablet ? null : writersPicker();
   const timer = setInterval(() => { if (document.visibilityState === 'visible') drawPlaces().catch(() => {}); }, 5000);
   leave = () => clearInterval(timer);
   const begin = attempt(async () => {
@@ -676,12 +710,12 @@ function viewSetup(preset) {
     store.set('config-' + mode, keep);
     store.set('lineup', ids);
     remember(ids);
-    const { id } = await api('POST', 'games', { mode, config: { ...c, players: ids } });
+    const { id } = await api('POST', 'games', { mode, config: { ...c, players: ids }, ...(writers ? { writers: writers.value() } : {}) });
     if (place) await sendGame(id, place).catch(e => toast(`${e.message} Das Spiel ist hier geöffnet.`, true));
     go('#spiel/' + id);
   });
   page('#', mode === 'x01' ? 'Neues Spiel' : MODES[mode], h('div', { class: 'setup' },
-    h('section', {}, options, places),
+    h('section', {}, options, places, writers && writers.el),
     h('section', {}, h('div', { class: 'row' }, h('h2', {}, 'Reihenfolge'),
       button('Auslosen', () => { ids = ids.map(id => [Math.random(), id]).sort((a, b) => a[0] - b[0]).map(x => x[1]); crew.render(); drawOptions(); }, 'small')),
     crew.el)), h('div', { class: 'sticky' }, button('Spiel starten', begin, 'primary wide')));
@@ -689,7 +723,7 @@ function viewSetup(preset) {
 
 // ---------- Spiel ----------
 
-/** Abbrechen und löschen darf, wer das Spiel angelegt hat, und jeder Admin (g.mine). */
+/** Abbrechen und löschen darf, wer das Spiel angelegt hat, und jeder Admin (g.mine). Eintragen darf, wer g.writes hat, alle anderen sehen zu. */
 function askDelete(g) {
   confirmDialog('Spiel löschen?', 'Das Spiel und alle Würfe darin verschwinden endgültig, auch aus der Statistik.', 'Spiel löschen', async () => {
     await api('DELETE', 'games/' + g.id);
@@ -705,13 +739,13 @@ async function viewGame(id) {
   app.className = 'play';
   app.replaceChildren(loading());
   const pendingKey = 'pending-' + id;
-  try { g = await api('GET', 'games/' + id); } catch (e) {
+  try { g = await api('GET', 'games/' + id); await meet(crewOf(g)); } catch (e) {
     if (user) { toast(e.message, true); go('#'); }
     return;
   }
   if (location.hash !== '#spiel/' + id) return;
   const kept = store.get(pendingKey, null);
-  if (kept && kept.rev === g.rev) { g.events = kept.events; dirty = true; }
+  if (kept && kept.rev === g.rev && g.writes) { g.events = kept.events; dirty = true; }
   if (g.status === 'aborted') { go('#auswertung/' + id); return; }
 
   // Bildschirm anlassen, solange das Spiel offen ist
@@ -722,7 +756,10 @@ async function viewGame(id) {
   const poll = setInterval(async () => {
     if (saving || dirty || (g.status !== 'open' && !game.canPlayOn()) || document.visibilityState !== 'visible') return;
     try {
-      const rev = g.rev, next = await api('GET', `games/${id}?rev=${rev}`);
+      const rev = g.rev;
+      let next = await api('GET', `games/${id}?rev=${rev}`);
+      if (next.same && next.writes !== g.writes) next = await api('GET', 'games/' + id); // Erlaubnis bekommen oder verloren
+      if (!next.same) await meet(crewOf(next));
       if (alive && !next.same && !saving && !dirty && g.rev === rev) { g = next; spots.clear(); if (!ended()) refresh(); }
     } catch (e) { if (alive && e.status === 404) gone(e); /* sonst nächster Versuch in 3 Sekunden */ }
   }, 3000);
@@ -753,9 +790,10 @@ async function viewGame(id) {
         const res = await api('PUT', 'games/' + id, payload);
         g.rev = res.rev;
         g.mine = res.mine;
+        g.writes = res.writes;
         g.status = payload.status;
         net.textContent = '';
-        if (alive && !dirty && g.status === 'done' && !g.mine) refresh(); // ab jetzt ist Korrigieren gesperrt
+        if (alive && !dirty && g.status === 'done' && !g.writes) refresh(); // ab jetzt ist Korrigieren gesperrt
         if (dirty) store.set(pendingKey, { rev: g.rev, events: g.events }); else store.del(pendingKey);
       } catch (e) {
         if (e.status === 409 && e.data.game) {
@@ -792,6 +830,7 @@ async function viewGame(id) {
     save();
   }
   function push(e, where) {
+    if (!g.writes) return false;
     const no = game.refuse(e);
     if (no) { toast(no, true); return false; }
     if (where) spots.set(g.events.length, where);
@@ -816,7 +855,7 @@ async function viewGame(id) {
   const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
   let stopFireworks = () => {}, stopBreakfast = () => {};
   function undo() {
-    if (!g.events.length) return;
+    if (!g.events.length || !g.writes) return;
     stopFireworks();
     stopBreakfast();
     spots.delete(g.events.length - 1);
@@ -905,21 +944,30 @@ async function viewGame(id) {
   const title = h('h1');
   const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
   if (!kinds.some(k => k[0] === kind)) kind = 'board';
-  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, shots, undoButton, nextButton));
+  const looking = h('p', { class: 'looking', role: 'status' });
+  entry.append(slot, choice('Eingabe', kinds, kind, v => { kind = v; store.set('input', v); refresh(); }), h('div', { class: 'under' }, looking, shots, undoButton, nextButton));
   app.replaceChildren(h('header', { class: 'bar' }, iconButton('back', 'Zur Übersicht', () => go('#')), clubLogo(), title, net,
-    iconButton('people', 'Spieler und Spiel ändern', manage)), scores, entry);
+    iconButton('people', 'Spieler und Spiel', manage)), scores, entry);
 
+  const onlyLooking = () => (user.tablet ? 'Dieses Spiel gehört nicht zu diesem Wandtablet, hier kannst du nur zusehen.'
+    : `Du siehst zu. Eintragen ${g.owner ? `darf ${g.owner} und` : 'dürfen Admins und'} wer dafür bestimmt ist.`);
   function manage() {
+    if (!g.tournament && !g.mine) {
+      const el = dialog('Dieses Spiel', h('p', {}, g.writes ? 'Du darfst hier eintragen. Spieler ändern, abbrechen und löschen kann nur, wer das Spiel angelegt hat, oder ein Admin.' : onlyLooking()),
+        h('div', { class: 'actions' }, g.writes && game.playOn && !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }), button('Fertig', () => el.close(), 'primary')), g.writes && !game.over && sendButton(g.id, () => el.close()));
+      return;
+    }
     if (g.tournament) {
-      const el = dialog('Turnierspiel', h('p', {}, 'In einem Turnierspiel bleiben die Spieler fest. Wer nicht mehr antritt, verliert im Turnierplan kampflos.'),
-        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')), !game.over && sendButton(g.id, () => el.close()));
+      const el = dialog('Turnierspiel', h('p', {}, 'In einem Turnierspiel bleiben die Spieler fest. Wer nicht mehr antritt, verliert im Turnierplan kampflos.'), !g.writes && !game.over && h('p', {}, onlyLooking()),
+        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')), g.writes && !game.over && sendButton(g.id, () => el.close()));
       return;
     }
     const crew = lineup(() => game.order, {
       add: p => push({ t: 'add', p }), remove: p => push({ t: 'rm', p }),
       order: o => { if (o.join() !== game.order.join()) push({ t: 'order', o }); },
     }, p => (game.places.includes(p) ? `fertig, Platz ${game.places.indexOf(p) + 1}` : p === game.cur && !game.over ? 'wirft gerade' : ''));
-    const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'),
+    const writers = !user.tablet && !game.over && writersPicker(g.writers, g.owner, attempt(async v => { g.writers = (await api('PUT', `games/${id}/writers`, { writers: v })).writers; }));
+    const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'), writers && writers.el,
       h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')), !game.over && sendButton(g.id, () => el.close()));
   }
 
@@ -939,24 +987,28 @@ async function viewGame(id) {
     title.textContent = gameTitle(g);
     scores.replaceChildren(...drawScores(game));
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
-    undoButton.disabled = !g.events.length || g.status === 'done' && !g.mine;
+    const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
+    undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order'].includes(last.t);
+    entry.classList.toggle('looks', !g.writes);
+    looking.hidden = g.writes;
+    looking.textContent = g.writes ? '' : onlyLooking();
     nextButton.hidden = kind === 'sum' && !game.turn;
     nextButton.disabled = game.over;
     for (const b of shots) b.disabled = game.over || !!game.turn; // nur für eine ganze Aufnahme
     entry.classList.toggle('finished', game.over);
-    app.classList.toggle('tafel-on', kind === 'table' && !game.over);
+    app.classList.toggle('tafel-on', shows === 'table' && !game.over);
     if (game.over) {
       padMode = '';
       slot.replaceChildren(finishPanel());
       return;
     }
-    if (padMode !== kind) { padMode = kind; slot.replaceChildren(pads[kind].el); slot.dataset.kind = kind; }
+    if (padMode !== shows) { padMode = shows; slot.replaceChildren(pads[shows].el); slot.dataset.kind = shows; }
     let targets = null;
     if (g.mode === 'cricket') targets = new Set(g.config.numbers.filter(n => game.active().some(p => p.marks[n] < 3) || game.order.length === 1 && game.current.marks[n] < 3));
     else if (g.mode !== 'x01') targets = new Set([game.target(game.current)]);
     // Bis zum ersten eigenen Dart bleiben die Treffer des Vorwerfers auf der Scheibe
     const shown = game.turn || game.last, darts = (shown && shown.darts) || [];
-    pads[kind].update(targets, darts.map((d, i) => ({ e: d.e, at: spots.get(g.events.length - darts.length + i) })), !game.turn);
+    pads[shows].update(targets, darts.map((d, i) => ({ e: d.e, at: spots.get(g.events.length - darts.length + i) })), !game.turn);
   }
   /** Bei vielen Spielern oder wenig Platz zum aktuellen scrollen. */
   function showCurrent() {
@@ -972,12 +1024,13 @@ async function viewGame(id) {
       h('h2', {}, solo ? 'Geschafft' : outcome(g, game.winners)),
       h('p', {}, game.shanghai ? 'Mit einem Shanghai: Einfach, Doppel und Triple in einer Aufnahme.' : game.summary(game.players.get(game.winners[0]))),
       game.playOn && h('ol', { class: 'places' }, game.ranking().map((p, i) => h('li', {}, h('b', {}, `${i + 1}.`), h('span', {}, nameOf(p.id)), h('small', {}, game.summary(p))))),
-      game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' })) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
-      g.status === 'done' && !g.mine && h('p', { class: 'quiet' }, user.tablet ? 'Korrigieren geht am Tablet nur in den ersten 10 Minuten nach dem Ende.' : 'Korrigieren kann jetzt nur noch, wer das Spiel angelegt hat, oder ein Admin.'),
-      g.tournament ? tournamentNext() : button('Revanche', attempt(async () => {
+      g.writes && game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' })) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
+      g.status === 'done' && !g.writes && h('p', { class: 'quiet' }, user.tablet ? 'Korrigieren geht am Tablet nur in den ersten 10 Minuten nach dem Ende.' : 'Korrigieren kann jetzt nur, wer das Spiel angelegt hat, oder ein Admin.'),
+      g.tournament ? tournamentNext() : g.writes && can('games') && button('Revanche', attempt(async () => {
         const config = { ...g.config, players: [...game.order.slice(1), game.order[0]] };
         if (config.random) config.numbers = Darts.randomCricket();
-        const next = await api('POST', 'games', { mode: g.mode, config });
+        const { people } = user.tablet ? { people: [] } : await api('GET', 'writers'), kept = g.writers || [];
+        const next = await api('POST', 'games', { mode: g.mode, config, writers: kept === 'players' ? kept : kept.filter(x => people.some(p => p.id === x)) });
         go('#spiel/' + next.id);
       }), game.canPlayOn() ? 'wide' : 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
   }
@@ -995,10 +1048,10 @@ async function viewGame(id) {
       if (!m || !box.isConnected) return;
       const standing = `${cupName(t, m.a)} ${m.legs[0]} : ${m.legs[1]} ${cupName(t, m.b)}`;
       // Am Tablet neben der Scheibe geht es ohne Umweg über den Plan mit der nächsten Paarung weiter
-      const slot = m.winner && Tournament.plan(t).boards.find(b => b.nr === g.board), next = slot && slot.match;
+      const slot = m.winner && Tournament.plan(t).boards.find(b => b.nr === g.board), next = slot && slot.match && enters(t, slot.match) ? slot.match : null;
       if (m.winner) box.replaceChildren(h('p', {}, h('strong', {}, `${m.name}: ${standing}`)),
         ...(next && !next.open ? [h('p', {}, `Als Nächstes an ${boardName(t, slot.nr)}: ${cupName(t, next.a)} gegen ${cupName(t, next.b)}`), button('Nächstes Spiel starten', attempt(() => startMatch(t, next)), 'primary wide')] : []), toPlan(next && !next.open ? 'wide' : 'primary wide'));
-      else box.replaceChildren(h('p', {}, h('strong', {}, standing)), button('Nächstes Leg', attempt(() => startMatch(t, m)), 'primary wide'), toPlan('wide'));
+      else box.replaceChildren(...[h('p', {}, h('strong', {}, standing)), enters(t, m) && button('Nächstes Leg', attempt(() => startMatch(t, m)), 'primary wide'), toPlan('wide')].filter(Boolean));
     })().catch(() => {});
     return box;
   }
@@ -1246,7 +1299,7 @@ function breakfast(slot, name) {
 async function viewReport(id) {
   page('#verlauf', '', loading());
   let g;
-  try { g = await api('GET', 'games/' + id); } catch (e) { if (user) { toast(e.message, true); go('#verlauf'); } return; }
+  try { g = await api('GET', 'games/' + id); await meet(crewOf(g)); } catch (e) { if (user) { toast(e.message, true); go('#verlauf'); } return; }
   if (location.hash !== '#auswertung/' + id) return;
   const game = Stats.load(g), all = [...game.players.values()].filter(p => p.turns.length);
   const ranked = [...game.ranking(), ...all.filter(p => !p.active)], slot = p => [...game.players.keys()].indexOf(p.id) + 1;
@@ -1273,7 +1326,7 @@ async function viewReport(id) {
     h('section', { class: all.length > 5 ? 'many' : '' }, h('h2', {}, 'Kennzahlen'), keyTable())), `Spielbericht ${gameKind(g)} ${dayOf(g.started)}`);
   page('#verlauf', head, h('p', { class: 'quiet' }, `${gameTitle(g)} vom ${dateOf(g.started)}`),
     h('div', { class: 'actions left' },
-      (g.status === 'open' || g.status === 'aborted' && g.mine) && button(user.viewer ? 'Zuschauen' : 'Weiterspielen', attempt(async () => {
+      (g.status === 'open' || g.status === 'aborted' && g.mine) && button(g.writes || g.status === 'aborted' ? 'Weiterspielen' : 'Zuschauen', attempt(async () => {
         if (g.status === 'aborted') await api('PUT', 'games/' + id, { rev: g.rev, events: g.events, status: 'open', result: game.result() });
         go('#spiel/' + id);
       }), 'primary'),
@@ -1304,7 +1357,7 @@ async function viewHistory() {
       before = g.id;
     }
     more.hidden = !res.more;
-    if (!list.children.length) list.replaceWith(h('div', { class: 'blank' }, h('p', {}, 'Hier stehen alle beendeten Spiele. Noch gibt es keins.'), !user.viewer && button('Neues Spiel', () => go('#'), 'primary')));
+    if (!list.children.length) list.replaceWith(h('div', { class: 'blank' }, h('p', {}, 'Hier stehen alle beendeten Spiele. Noch gibt es keins.'), can('games') && button('Neues Spiel', () => go('#'), 'primary')));
   }
   await attempt(load)();
 }
@@ -1321,12 +1374,16 @@ const winnerText = (t, p) => (p.winners.length > 1 ? `Geteilter Sieg: ${p.winner
 function tournamentCard([t, p]) {
   const played = p.matches.filter(m => m.winner && !m.bye).length, all = p.matches.filter(m => !m.bye).length;
   return h('a', { href: p.done ? '#turnier/' + t.id : cupHref(t.id) }, h('strong', {}, t.name), h('span', {}, `${KINDS[t.kind]}, ${gameKind(t)}, ${t.doubles ? `${t.players.length / 2} Teams` : `${t.players.length} Spieler`}`),
-    h('em', {}, p.done ? winnerText(t, p) : `${played} von ${all} gespielt`));
+    h('em', {}, p.done ? winnerText(t, p) : `${played} von ${all} gespielt${!t.mine && !user.tablet && mayEnterCup(t) ? ', du darfst eintragen' : ''}`));
 }
 /** Name einer Scheibe: der des verknüpften Wandtablets, sonst die Nummer. */
 const boardName = (t, nr) => (t.tablets[nr - 1] || {}).name || `Scheibe ${nr}`;
 /** Nummer der Scheibe, mit der dieses Wandtablet im Turnier verknüpft ist, sonst 0. */
 const ownBoard = t => t.tablets.findIndex(x => x && x.id === user.id) + 1;
+/** Darf ich diese Paarung starten und eintragen? */
+const takesPart = (t, team) => !user.viewer && !user.tablet && t.writers === 'players' && !!team && Tournament.team(t, team).includes(user.player);
+const enters = (t, m) => t.writes || takesPart(t, m.a) || takesPart(t, m.b);
+const mayEnterCup = t => t.writes || !user.viewer && t.writers === 'players' && t.players.includes(user.player);
 /** Ein Wandtablet zeigt die Paarung an seiner Scheibe (ohne Verknüpfung landet es dort im Plan), alle anderen den ganzen Plan. */
 const cupHref = id => (user.tablet ? '#scheibe/' : '#turnier/') + id;
 /** Was an einer Scheibe läuft oder als Nächstes kommt. Mit nur einer Scheibe ist es das laufende oder nächste Spiel. */
@@ -1340,11 +1397,11 @@ async function startMatch(t, m, board = m.board) {
 
 async function viewTournaments() {
   const body = h('div', { class: 'running' }, loading());
-  page('#turniere', 'Turniere', !user.viewer && !user.tablet && h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
+  page('#turniere', 'Turniere', can('tournaments') && h('div', { class: 'actions left' }, button('Neues Turnier', () => go('#turnier-neu'), 'primary')), body);
   await attempt(async () => {
     const { tournaments } = await api('GET', 'tournaments');
     body.replaceChildren(...(tournaments.length ? tournaments.map(t => tournamentCard([t, Tournament.plan(t)]))
-      : [h('p', { class: 'quiet' }, user.viewer || user.tablet ? 'Noch kein Turnier.' : 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
+      : [h('p', { class: 'quiet' }, !can('tournaments') ? 'Noch kein Turnier.' : 'Noch kein Turnier. Leg eins an, der Turnierplan entsteht von selbst.')]));
   })();
 }
 
@@ -1383,7 +1440,7 @@ function viewTournamentSetup() {
   let ids = store.get('lineup', []).filter(id => players.some(p => p.id === id));
   const options = h('div', { class: 'options' }), note = h('p', { class: 'quiet' });
   const name = h('input', { id: 'cup-name', maxlength: 60, value: `Turnier ${new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}` });
-  const links = tabletLinks(c.boards);
+  const links = tabletLinks(c.boards), writers = writersPicker();
   function drawOptions() {
     options.replaceChildren(...[h('div', { class: 'field' }, h('label', { for: 'cup-name' }, 'Name'), name),
       choice('Turnierart', Object.entries(KINDS), c.kind, v => { c.kind = v; drawOptions(); }),
@@ -1393,7 +1450,7 @@ function viewTournamentSetup() {
       +c.game && choice('Anfangen', [['single', 'Beliebig'], ['double', 'Mit Doppel']], c.in, v => { c.in = v; }),
       choice('Gewinnlegs pro Spiel', [1, 2, 3, 4, 5].map(n => [n, n]), c.legs, v => { c.legs = v; }),
       choice('Scheiben', BOARDS, c.boards, v => { c.boards = v; links.draw(v); }), links.el,
-      c.kind === 'ko' && choice('Spiel um Platz 3', [[true, 'Ja'], [false, 'Nein']], c.third, v => { c.third = v; })].filter(Boolean));
+      c.kind === 'ko' && choice('Spiel um Platz 3', [[true, 'Ja'], [false, 'Nein']], c.third, v => { c.third = v; }), writers.el].filter(Boolean));
     explain();
   }
   function explain() {
@@ -1414,7 +1471,7 @@ function viewTournamentSetup() {
   const begin = attempt(async () => {
     const mode = +c.game ? 'x01' : 'cricket';
     const config = mode === 'x01' ? { start: +c.game, in: c.in, out: c.out } : { random: c.game === 'zufall', numbers: Darts.CRICKET };
-    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, boards: c.boards, tablets: links.value(), third: c.third, doubles: c.doubles, players: ids });
+    const { id } = await api('POST', 'tournaments', { name: name.value, kind: c.kind, mode, config, legs: c.legs, boards: c.boards, tablets: links.value(), writers: writers.value(), third: c.third, doubles: c.doubles, players: ids });
     store.set('config-cup', c);
     store.set('lineup', ids);
     go('#turnier/' + id);
@@ -1523,6 +1580,8 @@ async function viewTournament(id) {
   const load = async () => {
     const next = await api('GET', 'tournaments/' + id), key = JSON.stringify(next);
     if (location.hash !== '#turnier/' + id || key === shown) return;
+    await meet(next.players);
+    if (location.hash !== '#turnier/' + id) return;
     t = next;
     shown = key;
     draw();
@@ -1534,7 +1593,7 @@ async function viewTournament(id) {
   /** Starten im Einzelfenster der Paarung. Bei mehreren Scheiben wählt man eine freie aus. */
   function starter(m) {
     if (m.winner) return null;
-    if (user.viewer) return m.open && button('Zuschauen', () => go('#'), 'primary');
+    if (!enters(t, m)) return m.open && button('Zuschauen', () => go('#spiel/' + m.open), 'primary');
     if (m.open || t.boards < 2 || m.games.length && m.board) {
       return button(m.open ? 'Weiterspielen' : m.board ? `An ${boardName(t, m.board)} weiterspielen` : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary');
     }
@@ -1544,18 +1603,25 @@ async function viewTournament(id) {
     let board = free.includes(m.board) ? m.board : free[0];
     return [choice('Scheibe', free.map(n => [n, boardName(t, n)]), board, v => { board = v; }), button('Spiel starten', attempt(() => startMatch(t, m, board)), 'primary')];
   }
-  const goOn = () => (user.viewer ? 'Zuschauen' : 'Weiterspielen');
+  const goOn = m => (enters(t, m) ? 'Weiterspielen' : 'Zuschauen');
   const versus = m => `${who(m.a)} gegen ${who(m.b)}`, stand = m => m.name + (m.legs[0] + m.legs[1] ? `, ${m.legs.join(' : ')}` : '');
   /** Je Scheibe, was dort läuft oder als Nächstes kommt. */
   const boardCard = ({ nr, match: m, busy }) => h('li', { class: busy ? 'live' : '' }, h('strong', {}, boardName(t, nr)),
     h('span', {}, m ? versus(m) : 'Frei', h('small', {}, m ? stand(m) : 'Gerade ist keine Paarung bereit.')),
-    m && (m.open || !user.viewer) && button(m.open ? goOn() : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
+    m && (m.open || enters(t, m)) && button(m.open ? goOn(m) : busy ? 'Nächstes Leg' : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary'));
   function changeBoards() {
     let n = t.boards;
     const links = tabletLinks(n, t);
     const el = dialog('Scheiben', h('div', { class: 'stack' }, choice('So viele Spiele laufen gleichzeitig', BOARDS, n, v => { n = v; links.draw(v); }), links.el,
       button('Speichern', attempt(async () => { t = await api('PUT', `tournaments/${id}/boards`, { boards: n, tablets: links.value() }); shown = JSON.stringify(t); draw(); el.close(); }), 'primary')));
   }
+  function changeWriters() {
+    const writers = writersPicker(t.writers, t.owner);
+    const el = dialog('Wer darf eintragen?', h('div', { class: 'stack' }, h('p', { class: 'quiet' }, 'Gilt für alle Spiele dieses Turniers.'), writers.el,
+      button('Speichern', attempt(async () => { t = await api('PUT', `tournaments/${id}/writers`, { writers: writers.value() }); shown = JSON.stringify(t); draw(); el.close(); }), 'primary')));
+  }
+  const role = () => (t.mine || user.viewer || user.tablet ? '' : t.writes ? 'Du darfst in diesem Turnier eintragen.' : mayEnterCup(t) ? 'Du darfst deine eigenen Spiele eintragen.'
+    : `Du siehst zu. Eintragen ${t.owner ? `darf ${t.owner} und` : 'dürfen Admins und'} wer dafür bestimmt ist.`);
   function details(m) {
     const el = dialog(m.name, h('p', {}, h('strong', {}, `${who(m.a)} ${m.legs[0]} : ${m.legs[1]} ${who(m.b)}`), m.walkover ? `, ${who(m.winner)} ${wins(t)} kampflos` : ''),
       m.games.length > 0 && h('ul', { class: 'people' }, m.games.map((g, i) => h('li', {}, h('span', {}, `Leg ${i + 1}: ${who(g.winner)}`), button('Auswertung', () => go('#auswertung/' + g.id), 'small')))),
@@ -1571,15 +1637,15 @@ async function viewTournament(id) {
   }
   function draw() {
     const p = Tournament.plan(t), many = t.boards > 1, next = many ? [...p.running, ...p.ready].filter(m => !m.board) : [...p.running, ...p.ready], scroll = document.querySelector('.bracket'), left = scroll ? scroll.scrollLeft : 0, top = window.scrollY;
-    page('#turniere', t.name, h('p', { class: 'quiet' }, `${cupText(t)}`),
+    page('#turniere', t.name, h('p', { class: 'quiet' }, cupText(t)), role() && !p.done && h('p', { class: 'quiet' }, role()),
       champion(t, p),
       many && !p.done && h('section', {}, h('h2', {}, 'An den Scheiben'), h('ul', { class: 'boards' }, p.boards.map(boardCard))),
       next.length > 0 && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.slice(0, 6).map(m => h('li', {}, h('span', {}, versus(m), h('small', {}, stand(m))),
-        many ? button('Ansehen', () => details(m), 'small') : (m.open || !user.viewer) && button(m.open ? goOn() : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
+        many ? button('Ansehen', () => details(m), 'small') : (m.open || enters(t, m)) && button(m.open ? goOn(m) : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
       next.length > 6 && h('p', { class: 'quiet' }, `Danach sind noch ${next.length - 6} weitere Spiele bereit, du findest sie im Plan.`)),
       p.matches.some(m => m.winner && !m.bye) && h('div', { class: 'actions left' }, button(p.done ? 'Turnierbericht drucken' : 'Zwischenstand drucken', attempt(() => printCup(t, p))), p.done && button('Urkunden drucken', () => certificates(t, p))),
       planSections(t, p, matchCard),
-      t.mine && h('div', { class: 'actions left' }, !p.done && button('Scheiben ändern', changeBoards), button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
+      t.mine && h('div', { class: 'actions left' }, !p.done && button('Scheiben ändern', changeBoards), !p.done && button('Wer darf eintragen?', changeWriters), button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
     const bracket = document.querySelector('.bracket');
     if (bracket) bracket.scrollLeft = left;
     window.scrollTo(0, top);
@@ -1595,7 +1661,7 @@ async function viewStats() {
   try { raw = (await api('GET', 'stats')).games; } catch (e) { if (user) page('#statistik', 'Statistik', h('p', { class: 'error' }, e.message)); return; }
   if (location.hash !== '#statistik') return;
   if (!raw.length) {
-    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald der erste Dart geworfen ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), !user.viewer && button('Neues Spiel', () => go('#'), 'primary')));
+    page('#statistik', 'Statistik', h('div', { class: 'blank' }, h('p', {}, 'Sobald der erste Dart geworfen ist, siehst du hier Schnitt, Trefferbild und Entwicklung.'), can('games') && button('Neues Spiel', () => go('#'), 'primary')));
     return;
   }
   const games = raw.map(g => ({ g, game: Stats.load(g) }));
@@ -1751,7 +1817,7 @@ function viewPlayers() {
       toast('Spieler angelegt');
     }));
   };
-  page('#spieler', 'Spieler', !user.viewer && [h('div', { class: 'actions left' }, button('Neuer Spieler', create, 'primary')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.')], list);
+  page('#spieler', 'Spieler', can('players') && [h('div', { class: 'actions left' }, button('Neuer Spieler', create, 'primary')), h('p', { class: 'quiet' }, 'Spieler bleiben gespeichert, bis du sie löschst. Zum Mitspielen brauchen sie keinen eigenen Zugang.')], list);
 }
 
 // ---------- Konto und Zugänge ----------
@@ -1952,11 +2018,11 @@ function requestSection(data, load) {
 }
 function approveDialog(q, load) {
   const free = players.filter(p => !p.account && p.mine), same = free.find(p => p.name.toLowerCase() === q.name.toLowerCase());
-  let who = same ? String(same.id) : '', role = 'user';
+  let who = same ? String(same.id) : '', given = { role: 'user' };
   const el = dialog(`${q.name} freigeben`, free.length ? select('Spieler', [['', `Neuer Spieler „${q.name}“`], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], who, v => { who = v; })
-    : h('p', {}, `${q.name} kann sich danach anmelden.`), rolePicker(role, v => { role = v; }),
+    : h('p', {}, `${q.name} kann sich danach anmelden.`), rolePicker('user', null, v => { given = v; }),
   h('div', { class: 'actions' }, button('Abbrechen', () => el.close()), button('Freigeben', attempt(async () => {
-    const { name } = await api('POST', `admin/requests/${q.id}/approve`, { role, ...(who ? { player: +who } : {}) });
+    const { name } = await api('POST', `admin/requests/${q.id}/approve`, { ...given, ...(who ? { player: +who } : {}) });
     ({ players } = await api('GET', 'state'));
     await load(); // erst die Liste, dann schließen, sonst ist kurz ein alter Eintrag antippbar
     el.close();
@@ -1964,17 +2030,29 @@ function approveDialog(q, load) {
   }), 'primary')));
 }
 const ROLES = [['viewer', 'Zuschauer', 'Laufende Spiele, Turniere, Verlauf und Statistik ansehen. Eintragen geht nicht, und in der Spielerliste steht er nicht.'],
-  ['user', 'Benutzer', 'Spielen, Spieler anlegen und Statistik ansehen.'],
-  ['inviter', 'Benutzer, darf einladen', 'Wie Benutzer, dazu andere einladen und Zugangsanfragen freigeben.'],
-  ['host', 'Benutzer, darf einladen und Zuschauer-Link', 'Wie Benutzer, dazu einladen, Zugangsanfragen freigeben und den Zuschauer-Link für höchstens eine Woche einschalten, erneuern und abschalten.'],
-  ['admin', 'Admin', 'Darf alles, auch Zugänge und Rollen verwalten.']];
-const roleName = role => ROLES.find(r => r[0] === role)[1];
-/** Rolle auswählen, mit Erklärung darunter. Rollen mit mehr Rechten als Benutzer vergibt nur ein Admin. */
-function rolePicker(role, onchange) {
-  const hint = h('p', { class: 'quiet' });
-  const explain = v => { hint.textContent = ROLES.find(r => r[0] === v)[2]; };
-  explain(role);
-  return h('div', { class: 'stack' }, select('Rolle', user.admin ? ROLES : ROLES.slice(0, 2), role, v => { explain(v); onchange(v); }), hint);
+  ['user', 'Benutzer', 'Mitspielen, eigene Spiele eintragen und Statistik ansehen. In fremde Spiele und Turniere eintragen geht nur, wenn deren Ersteller es erlaubt.'],
+  ['admin', 'Admin', 'Darf alles, auch Zugänge verwalten und in jedes Spiel eingreifen.']];
+const RIGHTS = [['games', 'Spiele anlegen'], ['tournaments', 'Turniere anlegen'], ['players', 'Neue Spieler anlegen'], ['tablet', 'Spiele an Wandtablets schicken'],
+  ['invite', 'Personen einladen', 'Auch Anfragen freigeben, immer als Benutzer oder Zuschauer'], ['visits', 'Andere Vereine einladen'], ['watch', 'Zuschauer-Link verwalten', 'Höchstens für eine Woche']];
+const USER_RIGHTS = ['games', 'tournaments', 'players', 'tablet'];
+/** Rolle in Worten, mit dem, was vom üblichen Benutzer abweicht. */
+function roleText({ role, rights }) {
+  if (role === 'viewer' || role === 'admin') return ROLES.find(r => r[0] === role)[1];
+  const names = list => list.map(([, name]) => name).join(', '), extra = RIGHTS.filter(([k]) => rights.includes(k) && !USER_RIGHTS.includes(k)), less = RIGHTS.filter(([k]) => !rights.includes(k) && USER_RIGHTS.includes(k));
+  return 'Benutzer' + (extra.length ? `, darf auch: ${names(extra)}` : '') + (less.length ? `, darf nicht: ${names(less)}` : '');
+}
+/** Rolle auswählen, beim Benutzer dazu Haken für einzelne Funktionen. Haken und Admins vergibt nur ein Admin. */
+function rolePicker(role, rights, onchange) {
+  const hint = h('p', { class: 'quiet' }), boxes = h('div', { class: 'links' }), has = new Set(rights && role !== 'viewer' && role !== 'admin' ? rights : USER_RIGHTS);
+  let now = ['viewer', 'admin'].includes(role) ? role : 'user';
+  const tell = () => onchange({ role: now, ...(now === 'user' && user.admin ? { rights: [...has] } : {}) });
+  const draw = () => {
+    hint.textContent = ROLES.find(r => r[0] === now)[2];
+    boxes.replaceChildren(...(now === 'user' && user.admin ? [h('fieldset', { class: 'rights' }, h('legend', {}, 'Darf außerdem'), RIGHTS.map(([k, name, about]) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', checked: has.has(k), onchange: ev => { has[ev.target.checked ? 'add' : 'delete'](k); tell(); } }), h('span', {}, name, about && h('small', {}, about)))))] : []));
+  };
+  draw();
+  return h('div', { class: 'stack' }, select('Rolle', user.admin ? ROLES : ROLES.slice(0, 2), now, v => { now = v; draw(); tell(); }), hint, boxes);
 }
 async function viewAccount() {
   const fields = personFields(ownDetails(), true);
@@ -1999,30 +2077,30 @@ const openRequests = (data, load) => data.requests.length > 0 && h('section', {}
       h('li', {}, h('span', {}, q.name, h('small', {}, `angefragt am ${dateOf(q.created)}`)), button('Freigeben', () => approveDialog(q, load), 'small primary'),
         button('Ablehnen', () => confirmDialog(`Anfrage von ${q.name} ablehnen?`, 'Die Anfrage wird gelöscht.', 'Ablehnen', async () => { await api('DELETE', 'admin/requests/' + q.id); await load(); }), 'small')))));
 function inviteForm(data, load) {
-  let who = '', role = 'user';
+  let who = '', given = { role: 'user' };
   const name = h('input', { id: 'invite-name', maxlength: 30, required: true, autocomplete: 'off' }), last = h('input', { id: 'invite-last', maxlength: 30, autocomplete: 'off' });
   const free = players.filter(p => !p.account && p.mine);
   const nameField = h('div', { class: 'pair' }, h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Vorname'), name), h('div', { class: 'field' }, h('label', { for: 'invite-last' }, 'Nachname'), last));
   return h('form', { class: 'narrow', onsubmit: attempt(async ev => {
       ev.preventDefault();
-      const link = await api('POST', 'admin/invites', { role, ...(who ? { player: +who } : { name: name.value, last: last.value }) });
+      const link = await api('POST', 'admin/invites', { ...given, ...(who ? { player: +who } : { name: name.value, last: last.value }) });
       showLink(link, `Einladung für ${link.name}`);
       load();
     }) }, free.length > 0 && select('Für wen', [['', 'Neue Person'], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], '', v => { who = v; nameField.hidden = !!v; name.required = !v; }),
-    nameField, rolePicker(role, v => { role = v; }),
+    nameField, rolePicker('user', null, v => { given = v; }),
     h('button', { class: 'btn primary wide' }, 'Einladungslink erstellen'));
 }
-const openInvites = (data, load) => data.invites.length > 0 && h('div', {}, h('h2', {}, 'Offene Einladungen'), h('ul', { class: 'people' }, data.invites.map(i => h('li', {}, h('span', {}, i.name, h('small', {}, `${roleName(i.role)}, gilt bis ${dateOf(i.expires)}`)),
+const openInvites = (data, load) => data.invites.length > 0 && h('div', {}, h('h2', {}, 'Offene Einladungen'), h('ul', { class: 'people' }, data.invites.map(i => h('li', {}, h('span', {}, i.name, h('small', {}, `${roleText(i)}, gilt bis ${dateOf(i.expires)}`)),
       i.mine && button('Neuer Link', attempt(async () => { showLink(await api('POST', `admin/invites/${i.id}/renew`), `Einladung für ${i.name}`); load(); }), 'small'),
       i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small')))));
-const userList = (data, load) => h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.filter(u => u.role !== 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
+const userList = (data, load) => h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.filter(u => u.role !== 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleText(u), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
-        let next = u.role;
-        const save = button('Rolle speichern', attempt(async () => { await api('PUT', 'admin/users/' + u.id, { role: next }); await load(); el.close(); toast(`${u.name}: ${roleName(next)}`); }), 'primary');
+        let next = null;
+        const save = button('Rolle und Funktionen speichern', attempt(async () => { await api('PUT', 'admin/users/' + u.id, next); await load(); el.close(); toast(`Gespeichert für ${u.name}`); }), 'primary');
         save.disabled = true;
         const el = dialog(u.name, h('div', { class: 'stack' },
-          rolePicker(u.role, v => { next = v; save.disabled = v === u.role; }), save, h('hr'),
+          rolePicker(u.role, u.rights, v => { next = v; save.disabled = false; }), save, h('hr'),
           button('Link für neues Passwort', attempt(async () => { const link = await api('POST', `admin/users/${u.id}/reset`); el.close(); showLink(link, `Neues Passwort für ${u.name}`); })),
           u.logins > 0 && button('Überall abmelden', attempt(async () => { await api('POST', `admin/users/${u.id}/logout`); await load(); el.close(); toast(`${u.name} ist überall abgemeldet`); })),
           button(u.active ? 'Zugang sperren' : 'Zugang entsperren', act('', 'PUT', { active: !u.active })),
@@ -2035,13 +2113,13 @@ const userList = (data, load) => h('div', {}, h('h2', {}, 'Zugänge'), h('ul', {
 const count = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 /** Bereiche der Verwaltung: Adresse, Titel, Symbol, wer darf, Stand für die Übersicht, Inhalt der Unterseite. */
 const AREAS = [
-  ['personen', 'Personen', 'people', () => true,
+  ['personen', 'Personen', 'people', () => can('invite'),
     d => [user.admin && count(d.users.filter(u => u.role !== 'tablet').length, 'Zugang', 'Zugänge'), d.invites.length ? count(d.invites.length, 'offene Einladung', 'offene Einladungen') : !user.admin && 'Einladen und Anfragen freigeben'].filter(Boolean).join(', '),
     (d, load) => [openRequests(d, load), h('h2', {}, 'Einladen'), inviteForm(d, load), openInvites(d, load), user.admin && userList(d, load), requestSection(d, load)]],
-  ['vereine', 'Vereine einladen', 'pin', () => true,
+  ['vereine', 'Vereine einladen', 'pin', () => can('visits'),
     d => (!d.venue ? 'Adresse des Vereinsheims fehlt noch' : d.visits.length ? `${d.visits[0].club}, ${whenText(d.visits[0])}${d.visits.length > 1 ? ` und ${d.visits.length - 1} weitere` : ''}` : 'Kein Termin geplant'),
     (d, load) => [visitSection(d, load)]],
-  ['zuschauen', () => (user.admin ? 'Zuschauer und Bildschirm' : 'Zuschauer-Link'), 'eye', () => user.host,
+  ['zuschauen', () => (user.admin ? 'Zuschauer und Bildschirm' : 'Zuschauer-Link'), 'eye', () => can('watch'),
     d => [d.watch_link ? (d.watch_link.until ? `Zuschauer-Link gilt bis ${dateOf(d.watch_link.until)}` : 'Zuschauer-Link gilt unbegrenzt') : 'Zuschauer-Link aus', user.admin && `Bildschirm ${d.screen_link ? 'an' : 'aus'}`].filter(Boolean).join(', '),
     (d, load) => [watchSection(d, load), user.admin && screenSection(d, load)]],
   ['tablets', 'Wandtablets', 'tablet', () => user.admin,
@@ -2056,7 +2134,7 @@ const AREAS = [
 const titleOf = area => (typeof area[1] === 'function' ? area[1]() : area[1]);
 /** Ohne Bereich die Übersicht: was ansteht, darunter alle Bereiche mit ihrem Stand. */
 async function viewAdmin(part) {
-  if (!user.inviter) { go('#konto'); return; }
+  if (!mayManage()) { go('#konto'); return; }
   const area = AREAS.find(a => a[0] === part && a[3]());
   if (part && !area) { go('#verwaltung'); return; }
   const admin = h('div', { class: 'admin' }, loading());
@@ -2306,7 +2384,8 @@ function route() {
   const id = /^\d+$/.test(arg) && +arg;
   if (user.viewer && ['', 'neu', 'spiel', 'turnier-neu'].includes(name)) { viewWatch(); return; }
   if (user.tablet && ['', 'turnier-neu', 'konto', 'farben', 'verwaltung'].includes(name)) { viewTablet(); return; }
-  if (name === 'neu') viewSetup(arg);
+  if (name === 'neu' && can('games')) viewSetup(arg);
+  else if (name === 'turnier-neu' && !can('tournaments')) viewTournaments();
   else if (name === 'verwaltung') viewAdmin(arg);
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);

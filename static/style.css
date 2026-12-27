@@ -441,6 +441,9 @@ hr { width: 100%; margin: .4rem 0; border: 0; border-top: 1px solid var(--line);
 .boards strong { font: 700 1.5rem/1 var(--num); }
 .boards span { font-weight: 600; overflow-wrap: anywhere; } .boards small { display: block; font-weight: 400; color: var(--soft); }
 .boards .btn { align-self: end; }
+.rights { display: grid; gap: .5rem; min-width: 0; margin: 0; padding: 0; border: 0; } .rights legend { margin-bottom: .5rem; padding: 0; font-weight: 600; }
+.looking { color: var(--soft); text-align: center; text-wrap: balance; } .looking[hidden] { display: none; }
+.entry.looks .choice, .entry.looks .under > :not(.looking), .entry.looks.finished .under { display: none; } .entry.looks:not(.finished) .slot { pointer-events: none; }
 .links { display: grid; gap: .6rem; } .links:empty { display: none; }
 .at-board { display: grid; gap: 1rem; padding: clamp(1rem, 4vw, 2.5rem); border-radius: .8rem; background: var(--panel); border: 1.5px solid var(--line); text-align: center; }
 .at-board h1 { margin: 0; font: 700 clamp(2.4rem, 8vw, 5rem)/1.1 var(--num); overflow-wrap: anywhere; }
