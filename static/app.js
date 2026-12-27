@@ -329,9 +329,9 @@ function showClock(el) {
   if (el) el.replaceChildren(h('strong', {}, now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })), h('span', {}, now.toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' })));
   return SHIFTS[now.getMinutes() % SHIFTS.length];
 }
-/** Pausenbild: Logo, Uhr und letzte Ergebnisse. */
-function pausePicture(recent) {
-  return h('div', { class: 'pause' }, h('div', { class: 'pause-head' }, clubLogo(), h('div', { class: 'clock' })),
+/** Pausenbild: Logo, Uhr und letzte Ergebnisse, am Wandtablet darüber sein Name, also die Scheibe. */
+function pausePicture(recent, name = '') {
+  return h('div', { class: 'pause' }, name && h('p', { class: 'pause-name' }, name), h('div', { class: 'pause-head' }, clubLogo(), h('div', { class: 'clock' })),
     recent.length > 0 && h('section', {}, h('h2', {}, 'Letzte Ergebnisse'), h('ul', { class: 'results' }, recent.map(g => {
       const { winners = [], rows = [] } = g.result, best = rows.find(r => winners.includes(r.p)) || rows[0];
       return h('li', {}, h('span', {}, h('strong', {}, rows.length > 1 && winners.length ? outcome(g, winners) : rows.map(r => nameOf(r.p)).join(', ')), h('small', {}, [gameTitle(g), best && best.v].filter(Boolean).join(', '))), h('time', {}, dateOf(g.updated)));
@@ -348,7 +348,7 @@ async function loadRest() {
     if (!rest || !state.user) return;
     if (program && state.app !== program && !playing()) { location.reload(); return; } // neue Fassung auf dem Server
     ({ players } = state);
-    rest.replaceChildren(pausePicture(done.filter(g => g.status === 'done').slice(0, 5)));
+    rest.replaceChildren(pausePicture(done.filter(g => g.status === 'done').slice(0, 5), user.name));
     showClock(rest.querySelector('.clock'));
   } catch { /* beim nächsten Mal wieder */ }
 }
@@ -363,7 +363,7 @@ function tabletTick() {
   if (!user || !user.tablet) { endRest(); return; }
   if (!rest && Date.now() - touched > (playing() ? REST_PLAYING : REST)) {
     document.querySelectorAll('dialog').forEach(d => d.close());
-    rest = h('button', { type: 'button', class: 'rest', 'aria-label': 'Weiter', onclick: endRest }, pausePicture([]));
+    rest = h('button', { type: 'button', class: 'rest', 'aria-label': 'Weiter', onclick: endRest }, pausePicture([], user.name));
     document.body.append(rest);
     loadRest();
   }
