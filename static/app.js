@@ -448,6 +448,7 @@ function pausePicture(recent, name = '') {
 
 const REST = 5 * 60000, REST_PLAYING = 30 * 60000; // mitten im Spiel erst nach einer halben Stunde
 let touched = Date.now(), rest = null, restLoaded = 0, program = '', tabletLock = null;
+let cupLoaded = 0, cupNow = null, cupKey = '', seenGame = 0; // Turnier am Wandtablet, zuletzt gezeigter Stand und zuletzt geöffnetes Spiel
 const playing = () => location.hash.startsWith('#spiel/') && !app.querySelector('.finish');
 async function loadRest() {
   restLoaded = Date.now();
@@ -465,11 +466,39 @@ function endRest() {
   rest.remove();
   rest = null;
   touched = Date.now();
-  if (user && !playing()) go('#');
+  if (user && !playing()) go(cupNow ? cupHref(cupNow) : '#');
+}
+/** Läuft ein Turnier mit seiner Scheibe, springt das Wandtablet dorthin: nie mitten aus einem Spiel und nur, wenn gerade niemand tippt. */
+async function tabletCup() {
+  if (document.visibilityState !== 'visible' || Date.now() - cupLoaded < 10000) return;
+  cupLoaded = Date.now();
+  let data;
+  try { data = await api('GET', 'tablet/cups'); } catch { return; }
+  if (!user || !user.tablet) return;
+  user.name = data.name;
+  user.board = data.board;
+  const [t, p] = data.tournaments.map(c => [c, Tournament.plan(c)]).find(([, x]) => !x.done) || [];
+  cupNow = t ? t.id : null;
+  if (!t) return;
+  const m = matchAt(p, user.board), key = [t.id, user.board, m && [m.key, m.open, ...m.legs]].join(), hash = '#scheibe/' + t.id;
+  if (rest) { // aufwecken nur, wenn es an der Scheibe etwas Neues gibt
+    if (!m || key === cupKey || location.hash === '#spiel/' + m.open) return;
+    rest.remove();
+    rest = null;
+    touched = Date.now();
+  } else {
+    if (playing()) return;
+    if (location.hash === hash) { cupKey = key; return; }
+    const started = m && m.open && m.open !== seenGame;
+    if (document.querySelector('dialog') || Date.now() - touched < (started ? 10000 : 60000)) return;
+  }
+  cupKey = key;
+  go(hash);
 }
 function tabletTick() {
   if (!user || !user.tablet) { endRest(); return; }
-  if (!rest && Date.now() - touched > (playing() ? REST_PLAYING : REST)) {
+  tabletCup();
+  if (!rest && Date.now() - touched > (playing() || cupNow && location.hash === '#scheibe/' + cupNow ? REST_PLAYING : REST)) {
     document.querySelectorAll('dialog').forEach(d => d.close());
     rest = h('button', { type: 'button', class: 'rest', 'aria-label': 'Weiter', onclick: endRest }, pausePicture([], user.name));
     document.body.append(rest);
@@ -628,13 +657,14 @@ function askDelete(g) {
   confirmDialog('Spiel löschen?', 'Das Spiel und alle Würfe darin verschwinden endgültig, auch aus der Statistik.', 'Spiel löschen', async () => {
     await api('DELETE', 'games/' + g.id);
     store.del('pending-' + g.id);
-    go(g.tournament ? '#turnier/' + g.tournament : g.status === 'open' ? '#' : '#verlauf');
+    go(g.tournament ? cupHref(g.tournament) : g.status === 'open' ? '#' : '#verlauf');
   });
 }
 
 async function viewGame(id) {
   let alive = true, g, game, saving = false, dirty = false, sent = '', retry, spots = new Map(), padMode = '';
   let kind = store.get('input', 'board');
+  seenGame = id;
   app.className = 'play';
   app.replaceChildren(loading());
   const pendingKey = 'pending-' + id;
@@ -670,7 +700,7 @@ async function viewGame(id) {
   }
   function gone(e) {
     toast(e.message, true);
-    go(g.tournament ? '#turnier/' + g.tournament : '#');
+    go(g.tournament ? cupHref(g.tournament) : '#');
   }
 
   const net = h('span', { class: 'net', role: 'status' });
@@ -863,7 +893,7 @@ async function viewGame(id) {
       await save();
       if (dirty) { g.status = 'open'; throw new Failure('Keine Verbindung. Bitte gleich noch einmal probieren.'); }
       if (g.status !== 'aborted') throw new Failure('Inzwischen wurde weitergeworfen. Bitte noch einmal auf Abbrechen tippen.');
-      go(g.tournament ? '#turnier/' + g.tournament : '#auswertung/' + id);
+      go(g.tournament ? cupHref(g.tournament) : '#auswertung/' + id);
     });
   }
 
@@ -917,7 +947,7 @@ async function viewGame(id) {
   /** Nach einem Turnierspiel: nächstes Leg derselben Paarung oder zurück zum Plan. */
   function tournamentNext() {
     const box = h('div', { class: 'stack' });
-    const toPlan = cls => button('Zum Turnier', () => go('#turnier/' + g.tournament), cls);
+    const toPlan = cls => button('Zum Turnier', () => go(cupHref(g.tournament)), cls);
     box.append(toPlan('primary wide'));
     (async () => {
       while (saving || dirty) { // erst muss das Ergebnis gespeichert sein
@@ -1253,9 +1283,13 @@ const wins = t => (t.doubles ? 'gewinnen' : 'gewinnt');
 const winnerText = (t, p) => (p.winners.length > 1 ? `Geteilter Sieg: ${p.winners.map(id => cupName(t, id)).join(', ')}` : `${cupName(t, p.winners[0])} ${wins(t)}`);
 function tournamentCard([t, p]) {
   const played = p.matches.filter(m => m.winner && !m.bye).length, all = p.matches.filter(m => !m.bye).length;
-  return h('a', { href: '#turnier/' + t.id }, h('strong', {}, t.name), h('span', {}, `${KINDS[t.kind]}, ${gameKind(t)}, ${t.doubles ? `${t.players.length / 2} Teams` : `${t.players.length} Spieler`}`),
+  return h('a', { href: p.done ? '#turnier/' + t.id : cupHref(t.id) }, h('strong', {}, t.name), h('span', {}, `${KINDS[t.kind]}, ${gameKind(t)}, ${t.doubles ? `${t.players.length / 2} Teams` : `${t.players.length} Spieler`}`),
     h('em', {}, p.done ? winnerText(t, p) : `${played} von ${all} gespielt`));
 }
+/** Ein Wandtablet mit fester Scheibe zeigt nur deren Paarung, alle anderen den ganzen Plan. */
+const cupHref = id => (user.tablet && user.board ? '#scheibe/' : '#turnier/') + id;
+/** Was an einer Scheibe läuft oder als Nächstes kommt. Mit nur einer Scheibe ist es das laufende oder nächste Spiel. */
+const matchAt = (p, nr) => (p.boards.length ? (p.boards.find(b => b.nr === nr) || {}).match : p.running[0] || p.ready.find(m => m.games.length) || p.ready[0]) || null;
 async function startMatch(t, m, board = m.board) {
   const config = { ...t.config, players: Tournament.throwing(t, m) };
   if (config.random) config.numbers = Darts.randomCricket();
@@ -1380,6 +1414,34 @@ function certificates(t, p) {
   const print = list => attempt(() => printSheet(h('div', { class: 'sheet' }, list.map(paper)), `Urkunde ${t.name}`));
   dialog('Urkunden drucken', h('ul', { class: 'people' }, all.map(c => h('li', {}, h('span', {}, fullName(c.id), h('small', {}, `${c.n}. Platz`)), button('Drucken', print([c]), 'small')))),
     all.length > 1 && button(`Alle ${all.length} drucken`, print(all), 'primary wide'));
+}
+/** Wandtablet im Turnier: die Paarung an seiner Scheibe, groß und mit Startknopf. Startet sie ein anderes Gerät, geht es von selbst ins Spiel. */
+async function viewBoard(id) {
+  if (!user.tablet || !user.board) { go('#turnier/' + id); return; }
+  const hash = '#scheibe/' + id;
+  let shown = '';
+  page('#turniere', '', loading());
+  const load = async () => {
+    const t = await api('GET', 'tournaments/' + id);
+    if (location.hash !== hash) return;
+    if (user.board > t.boards) { go('#turnier/' + id); return; }
+    const p = Tournament.plan(t), m = matchAt(p, user.board), key = JSON.stringify([t, user.board]);
+    if (m && m.open && m.open !== seenGame) { go('#spiel/' + m.open); return; }
+    if (key === shown) return;
+    shown = key;
+    const after = p.ready.filter(x => x !== m && !x.board).slice(0, 4), played = m && m.legs[0] + m.legs[1] > 0, more = p.matches.some(x => !x.winner && !x.open);
+    if (p.done) touched = Date.now(); // den Sieger noch eine Weile stehen lassen, dann kommt die Pause
+    page('#turniere', '', h('div', { class: 'at-board' }, h('p', { class: 'quiet' }, `${t.name}, Scheibe ${user.board}`),
+      p.done ? champion(t, p) : m ? [h('h1', {}, cupName(t, m.a), h('small', {}, 'gegen'), cupName(t, m.b)), h('p', {}, m.name + (played ? `, Stand ${m.legs.join(' : ')}` : '')),
+        button(m.open ? 'Weiterspielen' : played ? 'Nächstes Leg starten' : 'Spiel starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), 'primary wide')]
+        : more ? [h('h1', {}, 'Gleich geht es weiter'), h('p', {}, 'Für diese Scheibe ist gerade keine Paarung bereit. Die nächste erscheint hier von selbst.')]
+          : [h('h1', {}, 'Hier ist Schluss'), h('p', {}, 'Die letzten Spiele laufen an den anderen Scheiben. Der Sieger erscheint hier von selbst.')]),
+    after.length > 0 && h('section', {}, h('h2', {}, 'Danach'), h('ul', { class: 'upnext' }, after.map(x => h('li', {}, h('span', {}, `${cupName(t, x.a)} gegen ${cupName(t, x.b)}`, h('small', {}, x.name)))))),
+    h('div', { class: 'actions left' }, button('Ganzer Turnierplan', () => go('#turnier/' + id))));
+  };
+  const poll = setInterval(() => { if (document.visibilityState === 'visible') load().catch(e => { if (e.status === 404 && location.hash === hash) go('#'); }); }, 4000);
+  leave = () => clearInterval(poll);
+  try { await load(); } catch (e) { if (user) { toast(e.message, true); go('#'); } }
 }
 async function viewTournament(id) {
   page('#turniere', '', loading());
@@ -1691,23 +1753,28 @@ function screenSection(data, load) {
 }
 /** Tablets an der Wand: kein Passwort, ein Link verbindet genau ein Gerät. */
 function tabletSection(data, load) {
+  const boards = [['', 'Keine feste Scheibe'], ...BOARDS.map(([n]) => [n, `Scheibe ${n}`])];
+  const nameField = value => field('Name', { name: 'name', value, maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Scheibe 1' }, 'Steht oben am Tablet und im Pausenbild');
+  const boardHint = () => h('p', { class: 'quiet' }, 'Startet ein Turnier, zeigt das Tablet von selbst die Paarung an seiner Scheibe.');
   const connect = link => showLink(link, `${link.name} verbinden`, `Scanne den Code mit der Kamera des Tablets und tippe dort auf „Dieses Gerät verbinden“. Er gilt ${link.days} Tage und nur einmal.`);
   return h('section', {}, h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
-    h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden')),
+    h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, (u.board ? `Turnier-Scheibe ${u.board}, ` : 'ohne feste Scheibe, ') + (u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden'))),
       button(u.logins ? 'Neu verbinden' : 'Verbinden', attempt(async () => connect(await api('POST', `admin/users/${u.id}/reset`))), 'small'),
-      button('Umbenennen', () => {
-        const el = dialog(`${u.name} umbenennen`, form([field('Name', { name: 'name', value: u.name, maxlength: 30, required: true, autocomplete: 'off' }, 'Steht oben am Tablet und im Pausenbild')], 'Speichern', async d => {
-          await api('PUT', 'admin/users/' + u.id, { name: d.name });
+      button('Ändern', () => {
+        let board = u.board || '';
+        const el = dialog(`${u.name} ändern`, form([nameField(u.name), select('Scheibe', boards, board, v => { board = v; }), boardHint()], 'Speichern', async d => {
+          await api('PUT', 'admin/users/' + u.id, { name: d.name, board: +board || null });
           el.close();
           await load();
-          toast('Umbenannt');
+          toast('Gespeichert');
         }));
       }, 'small'),
       u.logins > 0 && button('Abmelden', () => confirmDialog(`${u.name} abmelden?`, 'Am Tablet geht dann nichts mehr, bis du es neu verbindest.', 'Abmelden', async () => { await api('POST', `admin/users/${u.id}/logout`); await load(); }), 'small'),
       button('Entfernen', () => confirmDialog(`${u.name} entfernen?`, 'Das Tablet verliert den Zugang. Die Spiele, die dort gespielt wurden, bleiben.', 'Entfernen', async () => { await api('DELETE', 'admin/users/' + u.id); await load(); }), 'small')))),
     h('div', { class: 'actions left' }, button('Tablet hinzufügen', () => {
-      const el = dialog('Tablet hinzufügen', form([field('Name', { name: 'name', maxlength: 30, required: true, autocomplete: 'off', placeholder: 'Scheibe 1' }, 'Steht oben am Tablet')], 'Weiter', async d => {
-        const link = await api('POST', 'admin/tablets', d);
+      let board = (BOARDS.find(([n]) => !data.users.some(u => u.board === n)) || [''])[0];
+      const el = dialog('Tablet hinzufügen', form([nameField(''), select('Scheibe', boards, board, v => { board = v; }), boardHint()], 'Weiter', async d => {
+        const link = await api('POST', 'admin/tablets', { name: d.name, board: +board || null });
         el.close();
         connect(link);
         load();
@@ -2081,13 +2148,20 @@ function viewWatch(token, screen = false) {
       drawScores(game));
   }
   function cupCard(t) {
-    const p = Tournament.plan(t), next = p.ready.filter(m => !m.games.length).slice(0, 4);
+    const p = Tournament.plan(t), many = p.boards.length > 0 && !p.done, next = p.ready.filter(m => !m.games.length && !(many && m.board)).slice(0, 4);
+    const free = many ? p.boards.filter(b => b.match && !b.match.open) : []; // was gerade läuft, steht groß daneben
     return h('div', { class: 'live-cup' }, h('h2', { class: 'person' }, t.name), h('p', { class: 'quiet' }, cupText(t)), champion(t, p),
-      next.length > 0 && h('section', {}, h('h2', {}, 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, Scheibe ${m.board}` : ''))))))),
+      free.length > 0 && h('section', {}, h('h2', {}, 'Gleich an den Scheiben'), h('ul', { class: 'boards' }, free.map(({ nr, match: m }) => h('li', {}, h('strong', {}, `Scheibe ${nr}`),
+        h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.legs[0] + m.legs[1] ? `, Stand ${m.legs.join(' : ')}` : ''))))))),
+      next.length > 0 && !(screen && many) && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, Scheibe ${m.board}` : ''))))))),
       planSections(t, p, m => h('div', { class: matchClass(m) }, matchSides(t, m))));
   }
   function draw({ games, tournaments, names, recent = [] }) {
     players = Object.entries(names).map(([id, name]) => ({ id: +id, name }));
+    if (screen) { // dort scrollt niemand: den Sieger nur zeigen, solange kein anderes Turnier läuft
+      const open = tournaments.filter(t => !Tournament.plan(t).done);
+      tournaments = open.length ? open : tournaments.filter(t => !t.old);
+    }
     const lefts = [...main.querySelectorAll('.bracket')].map(b => b.scrollLeft), top = window.scrollY;
     idle = !games.length;
     app.className = base + (screen && idle ? ' idle' : '') + (games.length === 1 && !tournaments.length ? ' one' : games.length && tournaments.length ? ' split' : '');
@@ -2163,6 +2237,7 @@ function route() {
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);
   else if (name === 'turnier' && id) viewTournament(id);
+  else if (name === 'scheibe' && id) viewBoard(id);
   else ({ turniere: viewTournaments, 'turnier-neu': viewTournamentSetup, farben: viewColors, verlauf: viewHistory, statistik: viewStats, spieler: viewPlayers, konto: viewAccount }[name] || viewHome)();
 }
 let offline = false;

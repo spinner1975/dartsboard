@@ -571,6 +571,23 @@ def run(env):
     rename = lambda user_id, name, who=admin: call("PUT", f"admin/users/{user_id}", {"name": name}, who)[0]
     expect("Umbenennen nur Admin, nur Tablets, nicht leer", (rename(tablet_id, "X", tablet), rename(tablet_id, "X", None), rename(nora_id, "X"), rename(tablet_id, " "), rename(tablet_id, "x" * 31), entry()["name"]), (403, 401, 400, 400, 400, "Scheibe 1"))
     expect("Umbenannt, Tablet bleibt verbunden", (rename(tablet_id, "Scheibe links"), entry()["name"], call("GET", "state", cookie=tablet)[1]["user"]["name"]), (200, "Scheibe links", "Scheibe links"))
+    put_board = lambda user_id, nr, who=admin: call("PUT", f"admin/users/{user_id}", {"board": nr}, who)[0]
+    cups = lambda: call("GET", "tablet/cups", cookie=tablet)[1]
+    expect("Ohne feste Scheibe kein Turnier am Tablet", (cups()["board"], cups()["tournaments"]), (None, []))
+    expect("Scheibe nur durch Admin, nur für Tablets, nur 1 bis 8", (put_board(tablet_id, 1, tablet), put_board(tablet_id, 1, None), put_board(nora_id, 1), [put_board(tablet_id, x) for x in (0, 9, "1", True, 1.5)]), (403, 401, 400, [400] * 5))
+    expect("Scheibe setzen", (put_board(tablet_id, 2), entry()["board"], call("GET", "state", cookie=tablet)[1]["user"]["board"], cups()["board"]), (200, 2, 2, 2))
+    expect("Jede Scheibe nur einmal", (call("POST", "admin/tablets", {"name": "Zweites", "board": 2}, admin)[0], [u["name"] for u in call("GET", "admin", cookie=admin)[1]["users"] if u["name"] == "Zweites"]), (409, []))
+    pair = [call("POST", "players", {"name": n}, admin)[1]["id"] for n in ("Cupa", "Cupb")]
+    cup = lambda n: call("POST", "tournaments", {"name": f"Cup {n}", "kind": "ko", "mode": "x01", "config": {"start": 301, "in": "single", "out": "double"}, "legs": 1, "boards": n, "players": pair}, admin)[1]["id"]
+    one, two, three = cup(1), cup(2), cup(3)
+    listed = lambda: [t["id"] for t in cups()["tournaments"] if t["id"] in (one, two, three)]
+    expect("Turniere mit dieser Scheibe, neuestes zuerst", listed(), [three, two])
+    sql("UPDATE tournaments SET created = created - 50000 WHERE id = ?", three)
+    expect("Turniere von früher lösen nichts aus", listed(), [two])
+    expect("Ohne Anmeldung keine Turniere", call("GET", "tablet/cups")[0], 401)
+    expect("Scheibe wieder lösen", (put_board(tablet_id, None), entry()["board"], listed()), (200, None, []))
+    for path in (*(f"tournaments/{x}" for x in (one, two, three)), *(f"players/{x}" for x in pair)):
+        call("DELETE", path, cookie=admin)
     key2 = call("POST", f"admin/users/{tablet_id}/reset", {}, admin)[1]["path"].split("#tablet=")[1]
     second = call("POST", "tablet/connect", {"token": key2})[2]
     expect("Neu verbinden löst das alte Gerät ab", (call("GET", "games", cookie=tablet)[0], call("GET", "games", cookie=second)[0], entry()["logins"]), (401, 200, 1))

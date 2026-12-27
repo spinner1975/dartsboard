@@ -172,6 +172,8 @@ def init_db(path=DB):
     if "last_login" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # aus den noch gültigen Anmeldungen ableiten
         con.execute("ALTER TABLE users ADD COLUMN last_login INTEGER")
         con.execute("UPDATE users SET last_login = (SELECT max(expires) - ? FROM sessions WHERE user_id = users.id)", (90 * 86400,))
+    if "board" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # Scheibe, an der ein Wandtablet hängt
+        con.execute("ALTER TABLE users ADD COLUMN board INTEGER")
     if "idle" not in [c[1] for c in con.execute("PRAGMA table_info(sessions)")]:  # vorher galt jede Anmeldung fest 90 Tage
         con.execute(f"ALTER TABLE sessions ADD COLUMN idle INTEGER NOT NULL DEFAULT {STAY}")
         con.execute("UPDATE sessions SET expires = min(expires, ?)", (int(time.time()) + STAY,))
@@ -576,7 +578,7 @@ def api_state(r):
         own = con.execute("SELECT id FROM players WHERE user_id = ?", (u["id"],)).fetchone()
         extra = {"app": f"{program_version()}-{club}"} if role_of(u) == "tablet" else {}
         return {**extra, "user": {"id": u["id"], "name": u["name"], "username": u["username"], "admin": bool(u["admin"]),
-                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "player": own["id"] if own else None}, "players": list_players(con, u),
+                         "inviter": may_invite(u), "host": may_watch_link(u), "viewer": role_of(u) == "viewer", "tablet": role_of(u) == "tablet", "board": u["board"], "player": own["id"] if own else None}, "players": list_players(con, u),
                 "requests": len(open_requests(con)) if may_invite(u) else 0, "colors": colors, "icon": icon, "club": club}
 
 
@@ -813,6 +815,7 @@ WATCH_HOURS = 12  # was länger ruht, läuft nicht mehr
 WATCH_DAYS = (1, 7, 30, 0)  # wählbare Gültigkeit des Links, 0 = unbegrenzt
 WATCH_DAYS_HOST = (1, 7)  # wer kein Admin ist, gibt ihn höchstens eine Woche frei
 SCREEN_RESULTS = 6  # letzte Ergebnisse auf dem Bildschirm im Vereinsheim, wenn nichts läuft
+SCREEN_WINNER = 1800  # so viele Sekunden steht am Bildschirm der Sieger eines beendeten Turniers
 WATCH_DONE = 300  # so viele Sekunden bleibt ein beendetes Spiel mit seinem Sieger stehen
 
 
@@ -895,6 +898,9 @@ def api_watch(r):
                              "AND g.updated > ?) ORDER BY id DESC LIMIT 2", (now - WATCH_HOURS * 3600,) * 2).fetchall():
             cups.append(tournament_out(con, t, {"admin": 0, "inviter": -1, "id": None}))
             del cups[-1]["mine"]
+            if screen:  # der Sieger bleibt eine halbe Stunde stehen, danach kommt wieder das Pausenbild
+                last = con.execute("SELECT max(updated) FROM games WHERE tournament = ?", (t["id"],)).fetchone()[0] or t["created"]
+                cups[-1]["old"] = last < now - SCREEN_WINNER
         shown = {p for g in games for p in game_players(g["config"], g["events"])} | {p for t in cups for p in t["players"]}
         extra = {}
         if screen:
@@ -1476,7 +1482,7 @@ def api_admin(r):
     """Zugänge sieht nur der Admin, offene Einladungen jeder, der einladen darf."""
     with database() as con:
         logins = dict(con.execute("SELECT user_id, count(*) FROM sessions WHERE expires > ? GROUP BY user_id", (time.time(),)).fetchall())
-        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "last_login": u["last_login"], "logins": logins.get(u["id"], 0), "own": u["id"] == r.user["id"]}
+        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "board": u["board"], "active": bool(u["active"]), "last_login": u["last_login"], "logins": logins.get(u["id"], 0), "own": u["id"] == r.user["id"]}
                  for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
         invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
                     "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
@@ -1583,6 +1589,11 @@ def api_user_update(r):
             name = text(r.data, "name", "Name", 30)
             con.execute("UPDATE users SET name = ? WHERE id = ?", (name, user["id"]))
             audit(r, "tablet_umbenannt", ziel=user["username"], name=name)
+        if "board" in r.data:
+            if role_of(user) != "tablet":
+                raise ApiError(400, "Eine feste Scheibe haben nur Wandtablets.")
+            save_tablet_board(con, r, user["id"])
+            audit(r, "tablet_scheibe", ziel=user["username"], scheibe=r.data["board"])
         if "role" in r.data:
             role = wanted_role(r)
             if role_of(user) == "tablet":
@@ -1638,12 +1649,33 @@ def tablet_link(con, name, user_id, creator):
     return {**link, "path": link["path"].replace("#einladung=", "#tablet=")}
 
 
+def save_tablet_board(con, r, user_id):
+    """Nummer der Scheibe neben dem Tablet, None = keine feste. Danach findet es im Turnier seine Paarung."""
+    board = r.data.get("board")
+    if board is not None:
+        wanted_boards(board)
+        other = con.execute("SELECT name FROM users WHERE board = ? AND id <> ?", (board, user_id)).fetchone()
+        if other:
+            raise ApiError(409, f"Scheibe {board} gehört schon zu „{other['name']}“. Bitte eine andere wählen oder dort zuerst ändern.")
+    con.execute("UPDATE users SET board = ? WHERE id = ?", (board, user_id))
+
+
+def api_tablet_cups(r):
+    """Für das Wandtablet: sein Name, seine Scheibe und die Turniere, die gerade laufen können (das neueste zuerst)."""
+    since = time.time() - WATCH_HOURS * 3600
+    with database() as con:
+        cups = con.execute("SELECT * FROM tournaments t WHERE boards >= ? AND (created > ? OR EXISTS (SELECT 1 FROM games g WHERE g.tournament = t.id "
+                           "AND g.updated > ?)) ORDER BY id DESC LIMIT 5", (r.user["board"], since, since)).fetchall() if r.user["board"] else []
+        return {"name": r.user["name"], "board": r.user["board"], "tournaments": [tournament_out(con, t, r.user) for t in cups]}
+
+
 def api_tablet_create(r):
     name = text(r.data, "name", "Name", 30)
     username, hashed = f"tablet-{secrets.token_hex(4)}", hash_password(secrets.token_urlsafe(32))  # das Passwort kennt niemand
     with database(write=True) as con:
         user_id = con.execute("INSERT INTO users(username, name, password, admin, inviter, created) VALUES(?,?,?,?,?,?)",
                               (username, name, hashed, *TABLET, int(time.time()))).lastrowid
+        save_tablet_board(con, r, user_id)
         link = tablet_link(con, name, user_id, r.user["id"])
     audit(r, "tablet_angelegt", name=name)
     return link
@@ -2033,6 +2065,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/admin/requests/([0-9]{1,15})/approve", api_request_approve, "inviter"),
     ("DELETE", r"/api/admin/requests/([0-9]{1,15})", api_request_reject, "inviter"),
     ("POST", r"/api/admin/tablets", api_tablet_create, "admin"),
+    ("GET", r"/api/tablet/cups", api_tablet_cups, "user"),
     ("POST", r"/api/admin/invites", api_invite_create, "inviter"),
     ("DELETE", r"/api/admin/invites/([0-9]{1,15})", api_invite_delete, "inviter"),
     ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
