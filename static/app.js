@@ -28,7 +28,7 @@ const ICONS = {
   undo: 'M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', x: 'M6 6l12 12M18 6 6 18',
   grip: 'M5 9h14M5 15h14', plus: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7', people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21c0-4 3-7 7-7s7 3 7 7M16 3a4 4 0 0 1 0 8M18 14c3 1 4 4 4 7',
   back1: 'M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4',
-  next: 'm9 5 7 7-7 7', moon: 'M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500Z', sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300 19 19M5 19l1.700-1.700M17.300 6.700 19 5', pin: 'M12 21s7-6.500 7-11.500a7 7 0 1 0-14 0C5 14.500 12 21 12 21ZM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Z', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  next: 'm9 5 7 7-7 7', reload: 'M20 11a8 8 0 1 0-2.300 6.300M20 4v7h-7', moon: 'M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500Z', sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300 19 19M5 19l1.700-1.700M17.300 6.700 19 5', pin: 'M12 21s7-6.500 7-11.500a7 7 0 1 0-14 0C5 14.500 12 21 12 21ZM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Z', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
   tablet: 'M5 3h14v18H5zM11 18h2', drop: 'M12 3s6.500 7 6.500 11.500a6.500 6.500 0 0 1-13 0C5.500 10 12 3 12 3Z', server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01',
   admin: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', logout: 'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',
 };
@@ -155,7 +155,10 @@ function page(current, title, ...body) {
   app.replaceChildren(
     h('header', { class: 'top' }, brand(),
       h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, href === '#' && user.viewer ? 'Live' : text))),
-      user.tablet ? h('div', { class: 'account' }, h('span', {}, user.name), lookButton()) : h('div', { class: 'account' }, user.admin && updateSign(), h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
+      user.tablet ? h('div', { class: 'account' }, h('span', {}, user.name), iconButton('reload', 'Aktualisieren', attempt(async () => {
+        await api('GET', 'state'); // ohne Verbindung lieber eine Meldung als eine leere Seite
+        location.reload();
+      })), lookButton()) : h('div', { class: 'account' }, user.admin && updateSign(), h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
         user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
