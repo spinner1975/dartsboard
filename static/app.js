@@ -1117,13 +1117,26 @@ async function viewStats() {
   const f = { mode: 'x01', days: 0, player: user.player, ...store.get('stats', {}) };
   if (!players.some(p => p.id === +f.player)) f.player = (players[0] || {}).id;
   const body = h('div'), set = (k, v) => { f[k] = v; store.set('stats', f); draw(); };
+  // Freier Zeitraum (days = -1), anfangs der laufende Monat. Der Tag steht wie im Datumsfeld als JJJJ-MM-TT
+  const today = new Date().toLocaleDateString('sv-SE');
+  if (f.days !== -1) Object.assign(f, { from: today.slice(0, 8) + '01', to: today });
+  const day = (label, key) => field(label, { type: 'date', value: f[key], onchange: ev => set(key, ev.target.value) });
+  const range = h('div', { class: 'filters range' }, day('Von', 'from'), day('Bis', 'to'));
   page('#statistik', 'Statistik', h('div', { class: 'filters' },
     select('Spielart', [['all', 'Alle Würfe'], ...Object.entries(MODES)], f.mode, v => set('mode', v)),
-    select('Zeitraum', [[0, 'Gesamt'], [1, 'Heute'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate']], f.days, v => set('days', +v))), body,
+    select('Zeitraum', [[0, 'Gesamt'], [1, 'Heute'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate'], [-1, 'Frei wählen']], f.days, v => set('days', +v))), range, body,
   h('p', {}, button('Alle Würfe als Tabelle laden (CSV)', () => exportCsv(games.filter(x => x.g.status !== 'open')))));
   function draw() {
     // „Heute“ zählt ab Mitternacht, die längeren Zeiträume rückwärts ab jetzt
-    const since = f.days === 1 ? new Date().setHours(0, 0, 0, 0) / 1000 : f.days ? Date.now() / 1000 - f.days * 86400 : 0, inTime = games.filter(x => x.g.started >= since);
+    let since = f.days === 1 ? new Date().setHours(0, 0, 0, 0) / 1000 : f.days ? Date.now() / 1000 - f.days * 86400 : 0, until = Infinity;
+    range.hidden = f.days !== -1;
+    if (f.days === -1) {
+      // Beide Tage zählen ganz mit, ein leeres Feld lässt die Seite offen, vertauschte Tage werden gedreht
+      const [from, to] = f.from && f.to && f.from > f.to ? [f.to, f.from] : [f.from, f.to], start = (d, plus) => { const t = new Date(d + 'T00:00'); return t.setDate(t.getDate() + plus) / 1000; };
+      since = from ? start(from, 0) : 0;
+      if (to) until = start(to, 1);
+    }
+    const oneDay = f.days === 1 || (f.days === -1 && f.from && f.from === f.to), inTime = games.filter(x => x.g.started >= since && x.g.started < until);
     if (f.mode === 'all') { drawTotal(inTime); return; }
     // Kennzahlen je Spielart zählen erst, wenn das Spiel nicht mehr läuft
     const part = inTime.filter(x => x.g.mode === f.mode && x.g.status !== 'open'), K = Stats.KEY[f.mode];
@@ -1141,7 +1154,7 @@ async function viewStats() {
       h('h2', { class: 'person' }, p.name),
       facts(Stats.facts(f.mode, s)),
       h('section', {}, h('h3', {}, `${K.label} je Spiel`), trend.length < 2 ? h('p', { class: 'quiet' }, 'Die Entwicklung erscheint ab dem zweiten Spiel.')
-        : lineChart([{ name: p.name, slot: 1, points: trend.map((t, i) => [i + 1, t.v]) }], { xText: i => f.days === 1 ? timeOf(trend[i - 1].x.g.started) : dateOf(trend[i - 1].x.g.started, false), yText: v => Stats.num(v, Number.isInteger(v) ? 0 : K.digits), label: 'Entwicklung von Spiel zu Spiel' }),
+        : lineChart([{ name: p.name, slot: 1, points: trend.map((t, i) => [i + 1, t.v]) }], { xText: i => oneDay ? timeOf(trend[i - 1].x.g.started) : dateOf(trend[i - 1].x.g.started, false), yText: v => Stats.num(v, Number.isInteger(v) ? 0 : K.digits), label: 'Entwicklung von Spiel zu Spiel' }),
       trend.length > 1 && h('details', {}, h('summary', {}, 'Als Tabelle'), table(['Datum', 'Spiel', K.label], [...trend].reverse().map(t => [dateOf(t.x.g.started), h('a', { href: '#auswertung/' + t.x.g.id }, gameTitle(t.x.g)), Stats.num(t.v, K.digits, K.unit)])))),
       numbers.length > 0 && h('section', {}, h('h3', {}, 'Trefferquote je Zielzahl'), h('div', { class: 'bars' }, numbers.map(([n, a, b]) => {
         const bar = h('i');

@@ -321,6 +321,7 @@ main > section:empty { display: none; }
 .games strong { grid-area: 1 / 1; } .games span, .games small { grid-column: 1 / -1; } .games small { color: var(--soft); }
 .blank { display: grid; gap: 1rem; justify-items: start; }
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; max-width: 32rem; }
+.range { margin-top: .8rem; } .range > * { min-width: 0; margin: 0; } .range input { min-width: 0; appearance: none; }
 .data { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .data th, .data td { text-align: right; padding: .5rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 .data td { white-space: nowrap; }

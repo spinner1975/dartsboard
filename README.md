@@ -13,7 +13,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Spieler mit Vorname, Nachname, Spitzname und Verein; Pflicht ist nur der Vorname. Im Spiel steht der Spitzname, wenn es einen gibt.
 - Spieler vor und während des Spiels hinzufügen, rausnehmen und verschieben. Sie bleiben gespeichert, bis man sie löscht.
 - Bilder: ein Vereinslogo für die ganze Seite (Admin), dazu je Spieler ein Profilbild und ein eigenes Vereinslogo. Mit dem Haken „Eigener Verein“ nimmt ein Spieler automatisch das Logo der Seite.
-- Auswertung je Spiel und langfristig, Export aller Würfe als CSV.
+- Auswertung je Spiel und langfristig, auch für einen frei gewählten Zeitraum, Export aller Würfe als CSV.
 - Zugang nur über Einladungslinks, die ein Admin erstellt oder wem er das Einladen erlaubt. Wahlweise per QR-Code zum Aushängen: Damit fragt man
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
