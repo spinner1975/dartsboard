@@ -268,10 +268,39 @@ main > section:empty { display: none; }
 .fields .keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: .4rem; }
 .fields .miss { grid-column: span 3; font-size: 1.2rem; }
 .pad .off { opacity: .38; }
-.sums .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; }
+.sums { max-width: 48rem; }
+.sum-keys { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(.5rem, 3vw, 2rem); }
+.sums .keys { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }
+.sums .keys button { min-height: clamp(2.9rem, 7.2vh, 5.5rem); padding: 0; font-size: clamp(1.4rem, 3.4vh, 2.3rem); }
+.sums .quick button { background: var(--h1); color: var(--ink); }
+.sums .rest-key { font: 600 1rem/1.1 "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif; padding: 0 .8rem; min-height: 2.75rem; }
+.sums button:disabled { opacity: .45; }
 .sums .ok { background: var(--field); border-color: var(--field); color: var(--on-field); font-size: 1.2rem; }
-.sum-line { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+.sum-line { display: flex; justify-content: space-between; align-items: center; gap: .6rem; min-height: 3rem; font-weight: 600; }
 .sum-line output { font: 700 3rem/1 var(--num); }
+.sum-line output.prompt { font: 600 1.05rem/1.25 "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif; color: var(--soft); }
+
+/* Zwei Spieler nebeneinander, bei der Eingabe als Summe */
+.duel { height: 100%; container-type: inline-size; }
+.duel-in { height: 100%; display: flex; flex-direction: column; gap: .35rem; }
+.heads { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); text-align: center; background: var(--panel); }
+.seat { padding: .3rem .3rem .4rem; border: 3px solid transparent; }
+.seat.on { background: var(--field); color: var(--on-field); border-color: var(--link); }
+.seat .who { display: flex; align-items: center; justify-content: center; gap: .4rem; font-size: 1.35rem; font-size: clamp(1.15rem, 4.6cqi, 2.4rem); font-weight: 700; line-height: 1.25; }
+.seat .who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seat strong { display: block; font: 700 4rem/.95 var(--num); font-size: clamp(3.6rem, 20cqi, 11rem); }
+.seat small { display: block; min-height: 1.4em; color: var(--soft); } .seat.on small { color: var(--field-soft); }
+.mid { align-self: center; padding: 0 .5rem; max-width: 7rem; color: var(--soft); font-size: .9rem; line-height: 1.2; }
+.mid b { display: block; font: 700 2rem/1.1 var(--num); font-size: clamp(1.6rem, 7cqi, 3.6rem); color: var(--ink); white-space: nowrap; }
+.cells { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: 0 .5rem; }
+.cells dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .2rem; }
+.cells dl div { background: var(--panel); border-radius: .3rem; padding: .15rem .1rem; text-align: center; }
+.cells dt { font-size: .75rem; line-height: 1.3; color: var(--soft); white-space: nowrap; } .cells dd { font: 700 1.25rem/1.15 var(--num); }
+.past { flex: 1 1 0; min-height: 0; overflow: hidden; padding: 0 .5rem; }
+.past li { display: grid; grid-template-columns: 1fr 1fr 3rem 1fr 1fr; text-align: center; font: 700 1.25rem/1.45 var(--num); }
+.past span { color: var(--soft); } .past i { font-style: normal; font-weight: 400; color: var(--soft); background: var(--panel); }
+.duel-in .swap { width: auto; margin: .2rem .5rem; }
+@container (min-width: 34rem) { .cells dt { font-size: 1rem; } .cells dd { font-size: 1.7rem; } .past li { font-size: 1.7rem; } .mid { font-size: 1.1rem; max-width: 10rem; } }
 
 @media (orientation: landscape) and (min-width: 50rem) and (min-height: 26rem), (orientation: landscape) and (max-height: 32rem) {
   /* Links Spielstand und Knöpfe, rechts die Scheibe über die ganze Höhe */
@@ -285,6 +314,9 @@ main > section:empty { display: none; }
   .board-box { width: min(100%, 100dvh - .8rem); }
   .now .big { font-size: clamp(5rem, 13vw, 13rem); } .now:not(.compact) .name { font-size: clamp(1.6rem, 3.4vw, 3.2rem); }
   .others b { font-size: 2.4rem; } .others li { min-height: 3.4rem; font-size: 1.15rem; grid-template-columns: minmax(0, 1fr) auto 6rem; }
+}
+@media (orientation: landscape) and (min-width: 50rem) and (min-height: 32.01rem) {
+  .sums .keys button { min-height: clamp(3rem, 15vh, 9rem); font-size: clamp(1.6rem, 5vh, 3.4rem); }
 }
 @media (orientation: landscape) and (max-height: 32rem) {
   /* Quer auf dem Handy ist die linke Spalte schmal, sonst wäre das dritte Wurffeld abgeschnitten */

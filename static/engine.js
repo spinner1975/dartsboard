@@ -6,6 +6,7 @@
  * Ereignisse: "T20", "D25" (Bull), "S25", "M" (daneben), "=60" (Summe einer Aufnahme), "=40/2" (Checkout mit
  * 2 Darts), {t:"add",p}, {t:"rm",p}, {t:"order",o:[...]}, {t:"on"} (nach dem Sieg um die Plätze weiterspielen, nur
  * 301 bis 1001), {t:"end"} (dabei vorzeitig aufhören).
+ * {t:"swap"} (vor dem ersten Wurf beginnt der Nächste).
  *
  * Doppel (nur im Turnier, 301 bis 1001 und Cricket): config.teams = [[1, 2], [3, 4]]. Partner teilen sich den
  * Punktestand, die Aufnahmen gehören weiter dem, der geworfen hat.
@@ -144,6 +145,7 @@ const Darts = (() => {
         if (this.turn) return 'Diese Aufnahme hat schon mit einzelnen Würfen begonnen.';
         return possibleTotal(parseInt(e.slice(1), 10)) ? '' : 'Diese Summe ist mit drei Darts nicht möglich.';
       }
+      if (e.t === 'swap') return this.canSwap() ? '' : 'Tauschen geht nur vor dem ersten Wurf.';
       if (e.t === 'on') return this.canPlayOn() ? '' : 'Hier gibt es keine Plätze mehr auszuspielen.';
       if (this.over) return 'Das Spiel ist schon entschieden.';
       if (e.t === 'end') return this.playOn ? '' : 'Es gibt noch keinen Sieger.';
@@ -308,7 +310,15 @@ const Darts = (() => {
     }
     settle() { if (this.unfinished().length < 2) { this.over = true; this.turn = null; } }
 
+    /** Vor dem ersten Wurf darf ein anderer beginnen. Im Turnier steht es fest, bei der Fuchsjagd beginnt der Fuchs. */
+    canSwap() { return !this.over && this.mode !== 'fox' && this.order.length > 1 && [...this.players.values()].every(p => !p.turns.length); }
+
     roster(e) {
+      if (e.t === 'swap') {
+        this.order = [...this.order.slice(1), this.order[0]];
+        this.cur = this.order[0];
+        return;
+      }
       if (e.t === 'on') {
         this.playOn = true;
         this.over = false;

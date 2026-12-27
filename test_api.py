@@ -168,7 +168,7 @@ def run(env):
     expect("Würfe speichern", save(1, ["T20", "S5", "M", "=60"])[1], {"rev": 2, "mine": True, "writes": True})
     status, res, _ = save(1, ["T1"])
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
-    for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}):
+    for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}, {"t": "swap", "p": 1}):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
     expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
@@ -191,6 +191,7 @@ def run(env):
     expect("Schreiber geprüft", [writers(f"games/{his}", w) for w in ("alle", [99999], [uid, uid], ["1"], [True], None)], [400] * 6)
     expect("Schreiber bestimmen", (writers(f"games/{his}", [uid]), call("GET", f"games/{his}", cookie=admin)[1]["writers"], "writers" in call("GET", f"games/{his}", cookie=anna)[1]), (200, [uid], False))
     expect("Schreiber darf eintragen", stop(his, 1, "open", anna), 200)
+    expect("Und nicht den Startspieler tauschen", call("PUT", f"games/{his}", {"rev": 2, "events": [{"t": "swap"}], "status": "open", "result": {}}, anna)[0], 403)
     expect("Aber keine Spieler ändern", call("PUT", f"games/{his}", {"rev": 2, "events": [{"t": "add", "p": neu}], "status": "open", "result": {}}, anna)[0], 403)
     expect("Eigenes Spiel abbrechen", stop(hers, 1, "aborted", anna), 200)
     expect("Eigenes Spiel wieder öffnen", stop(hers, 2, "open", anna), 200)
@@ -337,6 +338,7 @@ def run(env):
     expect("Fremder Spieler im Turnierspiel", call("POST", "games", {**leg, "config": {**cup["config"], "players": [neu, foreign]}}, admin)[0], 400)
     expect("Unbekannte Paarung", call("POST", "games", {**leg, "match": "x"}, admin)[0], 400)
     put = lambda events: call("PUT", f"games/{first}", {"rev": 1, "events": events, "status": "done", "result": {"winners": [neu], "rows": []}}, admin)
+    expect("Kein Startspielertausch im Turnierspiel", put([{"t": "swap"}])[0], 400)
     expect("Keine Spielerwechsel im Turnierspiel", put([{"t": "rm", "p": gast}])[0], 400)
     put(["T20"])
     out = call("GET", f"tournaments/{cup_id}", cookie=anna)[1]

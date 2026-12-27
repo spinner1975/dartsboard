@@ -25,6 +25,7 @@ function h(tag, props, ...kids) {
   return el;
 }
 const ICONS = {
+  check: 'm5 12 5 5 9-10', swap: 'M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4',
   undo: 'M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', x: 'M6 6l12 12M18 6 6 18',
   grip: 'M5 9h14M5 15h14', plus: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7', people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21c0-4 3-7 7-7s7 3 7 7M16 3a4 4 0 0 1 0 8M18 14c3 1 4 4 4 7',
   back1: 'M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4',
@@ -780,7 +781,9 @@ async function viewGame(id) {
       if (alive && !next.same && !saving && !dirty && g.rev === rev) { g = next; spots.clear(); if (!ended()) refresh(); }
     } catch (e) { if (alive && e.status === 404) gone(e); /* sonst nächster Versuch in 3 Sekunden */ }
   }, 3000);
-  leave = () => { alive = false; clearInterval(poll); clearTimeout(retry); document.removeEventListener('visibilitychange', awake); if (lock) lock.release().catch(() => {}); };
+  const turned = () => { if (alive && game && !game.over) refresh(); }; // Gerät gedreht
+  window.addEventListener('resize', turned);
+  leave = () => { alive = false; window.removeEventListener('resize', turned); clearInterval(poll); clearTimeout(retry); document.removeEventListener('visibilitychange', awake); if (lock) lock.release().catch(() => {}); };
 
   /** Das Spiel wurde auf einem anderen Gerät abgebrochen oder gelöscht. */
   function ended() {
@@ -869,15 +872,19 @@ async function viewGame(id) {
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
-  const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
+  const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', swap: 'Startspieler getauscht', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
   let stopFireworks = () => {}, stopBreakfast = () => {};
   function undo() {
     if (!g.events.length || !g.writes) return;
     stopFireworks();
     stopBreakfast();
     spots.delete(g.events.length - 1);
-    toast('Zurückgenommen: ' + describe(g.events.at(-1)));
-    change(g.events.slice(0, -1));
+    let left = g.events.slice(0, -1);
+    // Bei der Summe zählt die Aufnahme als Ganzes, auch wenn 180 oder das Frühstück aus einzelnen Darts besteht
+    const whole = kind === 'sum' && !game.turn && Darts.isDart(g.events.at(-1));
+    while (whole && new Darts.Game(g.mode, g.config, left).turn) left = left.slice(0, -1);
+    toast('Zurückgenommen: ' + (whole && game.last ? turnText(game.last) : describe(g.events.at(-1))));
+    change(left);
   }
 
   // --- Eingaben ---
@@ -922,27 +929,40 @@ async function viewGame(id) {
     }
     return { el, update };
   }
+  /** Eine Aufnahme auf einmal: Schnelltasten für häufige Summen, Ziffern, oder der Rest, der übrig bleibt. */
   function sumPad() {
-    let value = '';
-    const out = h('output', { 'aria-live': 'polite' }), note = h('p', { class: 'quiet' });
-    const draw = () => { out.textContent = value || '0'; };
-    const type = d => { const next = String(+(value + d)); if (+next <= 180) value = next; draw(); };
-    const ok = () => {
-      const s = +value, p = game.current;
-      const finish = s && s === p.left && !game.refuse('=' + s) && Darts.canFinish(s, game.config.out, 3);
-      if (!finish) { if (push('=' + s)) { value = ''; draw(); } return; }
+    let value = '', busy = 0;
+    const out = h('output', { 'aria-live': 'polite' });
+    const type = d => { const next = String(+(value + d)); if (+next <= g.config.start) value = next; draw(); };
+    const enter = s => {
+      if (Date.now() - busy < 400) return; // ein Doppeltipp träfe schon den Nächsten
+      const p = game.current, done = e => { const ok = Array.isArray(e) ? shoot(e) : push(e); if (ok) { busy = Date.now(); value = ''; draw(); } };
+      if (s === 180 && p.in) { done(['T20', 'T20', 'T20']); return; } // geht nur so, also zählen auch die Treffer
+      if (!s || s !== p.left || game.refuse('=' + s) || !Darts.canFinish(s, game.config.out, 3)) { done('=' + s); return; }
       const el = dialog('Ausgemacht', h('p', {}, 'Mit wie vielen Darts?'), h('div', { class: 'actions' }, [1, 2, 3].filter(n => Darts.canFinish(s, game.config.out, n))
-        .map(n => button(String(n), () => { el.close(); value = ''; draw(); push(`=${s}/${n}`); }, 'primary'))));
+        .map(n => button(String(n), () => { el.close(); done(`=${s}/${n}`); }, 'primary'))));
     };
-    draw();
-    const el = h('div', { class: 'pad sums' }, h('div', { class: 'sum-line' }, h('span', {}, 'Summe der Aufnahme'), out), h('div', { class: 'keys' },
-      [1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => h('button', { type: 'button', onclick: () => type(d) }, d)),
-      h('button', { type: 'button', 'aria-label': 'Letzte Ziffer löschen', onclick: () => { value = value.slice(0, -1); draw(); } }, icon('back1')),
-      h('button', { type: 'button', onclick: () => type(0) }, 0), h('button', { type: 'button', class: 'ok', onclick: ok }, 'Eintragen')), note);
-    return { el, update() {
-      note.textContent = game.turn ? 'Diese Aufnahme hat mit einzelnen Würfen begonnen. Bitte auf der Scheibe oder im Zahlenfeld zu Ende eintragen.' : '';
-      for (const b of el.querySelectorAll('button')) b.disabled = !!game.turn;
-    } };
+    const ok = () => { if (value) enter(+value); else toast('Erst die Punkte der Aufnahme eintippen.', true); };
+    const rest = () => {
+      const left = +value, scored = game.current.left - left;
+      if (scored < 0) toast(`So viel Rest geht nicht, übrig sind ${game.current.left}.`, true);
+      else if (left === 1 && game.config.out !== 'single') toast('Mit Rest 1 ist die Aufnahme überworfen. Bitte die geworfenen Punkte eintragen.', true);
+      else enter(scored);
+    };
+    const key = (text, fn, props) => h('button', { type: 'button', onclick: fn, ...props }, text);
+    const restKey = key('Rest eintragen', rest, { class: 'rest-key', title: 'Die Zahl ist das, was nach der Aufnahme übrig bleibt' });
+    const el = h('div', { class: 'pad sums' }, h('div', { class: 'sum-line' }, out, restKey), h('div', { class: 'sum-keys' },
+      h('div', { class: 'keys quick', role: 'group', 'aria-label': 'Häufige Aufnahmen' }, [26, 81, 95, 41, 85, 120, 45, 100, 133, 60, 140, 180].map(n => key(n, () => enter(n), { 'aria-label': n + ' eintragen' }))),
+      h('div', { class: 'keys', role: 'group', 'aria-label': 'Ziffern' }, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => key(d, () => type(d))),
+        key(icon('back1'), () => { value = value.slice(0, -1); draw(); }, { 'aria-label': 'Letzte Ziffer löschen' }), key(0, () => type(0)), key(icon('check'), ok, { class: 'ok', 'aria-label': 'Eintragen' }))));
+    function draw() {
+      const p = game && game.current;
+      out.classList.toggle('prompt', !value);
+      out.textContent = value || (!p ? '' : game.turn ? 'Diese Aufnahme hat mit einzelnen Würfen begonnen. Bitte auf der Scheibe oder im Zahlenfeld zu Ende eintragen.' : wayOut(game) || `${nameOf(p.id)} wirft, Punkte eintippen`);
+      for (const b of el.querySelectorAll('button')) b.disabled = !!(game && game.turn);
+      if (!value) restKey.disabled = true;
+    }
+    return { el, update: draw };
   }
   const pads = { board, fields: numberPad(), sum: sumPad(), table: tablePad() };
 
@@ -954,10 +974,14 @@ async function viewGame(id) {
     for (let i = game.dartsLeft; i > 0; i--) events.push('M');
     change(events);
   });
+  function shoot(darts) {
+    for (const e of darts) { if (!push(e)) return false; if (!game.turn) break; }
+    return true;
+  }
   // Ganze Aufnahme mit einem Tipp: „Frühstück“ (5, 20, 1) und 180. Nach Überwerfen oder Sieg zählt kein
   // weiterer Dart, sonst landete er schon beim nächsten Spieler.
   const shots = g.mode === 'x01' ? [['Frühstück', ['S5', 'S20', 'S1'], '5, 20 und 1 eintragen'], ['180', ['T20', 'T20', 'T20'], 'Dreimal Triple 20 eintragen']].map(([label, darts, hint]) =>
-    button(label, () => { for (const e of darts) if (!push(e) || !game.turn) break; }, 'shot', { title: hint })) : [];
+    button(label, () => shoot(darts), 'shot', { title: hint })) : [];
   const title = h('h1');
   const kinds = [['board', 'Scheibe'], ['fields', 'Zahlenfeld'], ...(g.mode === 'x01' ? [['sum', 'Summe']] : []), ...(g.mode === 'cricket' ? [['table', 'Tafel']] : [])];
   if (!kinds.some(k => k[0] === kind)) kind = 'board';
@@ -1002,16 +1026,18 @@ async function viewGame(id) {
   function refresh() {
     game = new Darts.Game(g.mode, g.config, g.events);
     title.textContent = gameTitle(g);
-    scores.replaceChildren(...drawScores(game));
+    const duel = kind === 'sum' && g.writes && !game.over && !game.turn && !game.playOn && game.sides().length === 2; // zu zweit beide groß nebeneinander
+    scores.replaceChildren(...(duel ? [drawDuel()] : drawScores(game)));
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
-    undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order'].includes(last.t);
+    undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order', 'swap'].includes(last.t);
     entry.classList.toggle('looks', !g.writes);
     looking.hidden = g.writes;
     looking.textContent = g.writes ? '' : onlyLooking();
     nextButton.hidden = kind === 'sum' && !game.turn;
     nextButton.disabled = game.over;
     for (const b of shots) b.disabled = game.over || !!game.turn; // nur für eine ganze Aufnahme
+    if (shots.length) shots[1].hidden = kind === 'sum'; // steht dort bei den Schnelltasten
     entry.classList.toggle('finished', game.over);
     app.classList.toggle('tafel-on', shows === 'table' && !game.over);
     if (game.over) {
@@ -1029,11 +1055,50 @@ async function viewGame(id) {
   }
   /** Bei vielen Spielern oder wenig Platz zum aktuellen scrollen. */
   function showCurrent() {
+    const past = scores.querySelector('.past');
+    while (past && past.firstChild && past.scrollHeight > past.clientHeight) past.firstChild.remove(); // nur so viele Aufnahmen, wie Platz haben
     const row = scores.querySelector('.cur'), now = scores.querySelector('.now');
     if (!row || !now) return;
     // Oben soll, wenn Platz ist, noch die Zeile davor stehen
     const spare = Math.max(0, Math.min(row.offsetHeight, scores.clientHeight - now.offsetHeight - row.offsetHeight));
     scores.scrollTop = row.offsetTop + row.offsetHeight > scores.clientHeight ? row.offsetTop - now.offsetHeight - spare : 0;
+  }
+  // Im Turnier zählen beim Zweier-Kopf auch die früheren Legs derselben Paarung
+  let cup = null;
+  async function loadCup() {
+    const t = await api('GET', 'tournaments/' + g.tournament), before = t.games.filter(x => x.match === g.match && x.id < id && x.status === 'done');
+    const legs = await Promise.all(before.map(x => api('GET', 'games/' + x.id)));
+    cup = { legs: t.legs, past: legs.map(x => new Darts.Game(x.mode, x.config, x.events)) };
+    if (alive && !game.over) refresh();
+  }
+  /** Spielstand für zwei: beide Seiten groß, darunter ihre Werte und die letzten Aufnahmen. */
+  function drawDuel() {
+    // Die Plätze bleiben fest, auch wenn der andere beginnt
+    const place = p => (g.tournament ? Math.min(...game.members(p.id)) : g.config.players.indexOf(p.id) + 1 || 99);
+    const sides = game.sides().sort((a, b) => place(a) - place(b)), on = p => game.members(p.id).includes(game.cur);
+    const turns = sides.map(p => game.sideTurns(p));
+    const avg = list => { const darts = list.reduce((a, t) => a + Darts.used(t), 0); return darts ? (list.reduce((a, t) => a + t.score, 0) * 3 / darts).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '–'; };
+    const earlier = p => (cup ? cup.past.flatMap(x => { const mine = x.sides().find(q => game.members(p.id).includes(q.id)); return mine ? x.sideTurns(mine) : []; }) : []);
+    const cells = (p, own) => {
+      const all = [...earlier(p), ...own], count = (from, to) => all.filter(t => t.score >= from && t.score < to).length;
+      return h('dl', {}, [['100+', count(100, 140)], ['140+', count(140, 180)], ['180', count(180, 181)],
+        ...(g.tournament ? [['Ø Spiel', avg(all)], ['Ø Leg', avg(own)]] : [['Ø', avg(own)], ['Ø erste 9', avg(own.slice(0, 3))]]),
+        ['Höchste', all.length ? Math.max(...all.map(t => t.score)) : '–']].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+    };
+    const legs = p => cup.past.filter(x => x.winners.some(w => game.members(p.id).includes(w))).length;
+    const head = p => h('div', { class: 'seat' + (on(p) ? ' on' : ''), 'aria-current': on(p) ? 'true' : null },
+      h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id))), h('strong', {}, p.left), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
+    const out = { double: 'Doppel aus', master: 'Doppel oder Triple aus', single: 'Beliebig aus' }[game.config.out];
+    // Rest nach jeder Aufnahme
+    const rows = turns.map((list, i) => { let left = game.config.start; return list.map(t => ({ left: left -= t.score, text: t.bust ? 'über' : t.score })); });
+    const past = Array.from({ length: Math.max(...turns.map(t => t.length)) }, (_, i) => i).slice(-10).map(i => {
+      const [a, b] = rows.map(r => r[i]);
+      return h('li', {}, h('span', {}, a && a.text), h('b', {}, a && a.left), h('i', {}, (i + 1) * 3), h('b', {}, b && b.left), h('span', {}, b && b.text));
+    });
+    return h('div', { class: 'duel' }, h('div', { class: 'duel-in' }, h('div', { class: 'heads', 'aria-live': 'polite' }, head(sides[0]),
+      h('div', { class: 'mid' }, cup ? [h('span', {}, 'Legs'), h('b', {}, `${legs(sides[0])} : ${legs(sides[1])}`)] : h('span', {}, out)), head(sides[1])),
+    h('div', { class: 'cells' }, cells(sides[0], turns[0]), cells(sides[1], turns[1])),
+    g.mine && !g.tournament && game.canSwap() ? button([icon('swap'), 'Startspieler tauschen'], () => push({ t: 'swap' }), 'wide swap') : h('ol', { class: 'past', 'aria-label': 'Letzte Aufnahmen' }, past)));
   }
   function finishPanel() {
     const solo = game.players.size === 1;
@@ -1073,6 +1138,7 @@ async function viewGame(id) {
   }
   refresh();
   if (dirty) save();
+  if (g.tournament && g.mode === 'x01') loadCup().catch(() => {});
 }
 
 /** Aufnahme als Text, z. B. "T20 20 5". */
@@ -1095,6 +1161,11 @@ function lastTurn(game) {
   return h('div', { class: 'last' }, h('span', {}, `Zuletzt ${nameOf(t.p)}`), h('b', {}, turnText(t) + (counts ? ` = ${t.score}` : '')));
 }
 
+/** Was es zum Ausmachen oder Anfangen zu wissen gibt, sonst "". */
+function wayOut(game) {
+  const p = game.current, way = p.in ? Darts.checkout(p.left, game.config.out, game.dartsLeft) : null;
+  return !p.in ? 'Erst ein Doppel treffen, dann zählt es' : way ? 'Ausmachen: ' + way.map(shortDart).join('  ') : '';
+}
 function drawScores(game) {
   const cur = game.current, out = [];
   const turnScore = game.turn ? game.turn.score : 0;
@@ -1102,8 +1173,7 @@ function drawScores(game) {
     let big, note = '';
     if (game.mode === 'x01') {
       big = cur.left;
-      const way = cur.in ? Darts.checkout(cur.left, game.config.out, game.dartsLeft) : null;
-      note = !cur.in ? 'Erst ein Doppel treffen, dann zählt es' : way ? 'Ausmachen: ' + way.map(shortDart).join('  ') : '';
+      note = wayOut(game);
     } else if (game.mode === 'cricket') { big = ''; note = `${cur.points} Punkte`; } else {
       const t = game.target(cur);
       big = t === 25 ? 'Bull' : t;
@@ -2420,7 +2490,7 @@ function route() {
   if (name === 'neu' && can('games')) viewSetup(arg);
   else if (name === 'turnier-neu' && !can('tournaments')) viewTournaments();
   else if (name === 'verwaltung') viewAdmin(arg);
-  else if (name === 'spiel' && id) viewGame(id);
+  else if (name === 'spiel' && id) viewGame(+id);
   else if (name === 'auswertung' && id) viewReport(id);
   else if (name === 'turnier' && id) viewTournament(id);
   else if (name === 'scheibe' && id) viewBoard(id);

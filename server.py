@@ -1210,7 +1210,7 @@ def check_event(e):
         return set(e) == {"t", "p"} and is_id(e["p"])
     if e.get("t") == "rm":
         return set(e) == {"t", "p"} and is_id(e["p"])
-    if e.get("t") in ("on", "end"):
+    if e.get("t") in ("on", "end", "swap"):
         return set(e) == {"t"}
     return e.get("t") == "order" and set(e) == {"t", "o"} and is_ids(e["o"])
 
@@ -1497,7 +1497,7 @@ def api_game_save(r):
                            else "Nach 10 Minuten ändert ein beendetes Spiel nur noch, wer es angelegt hat, oder ein Admin.")
         if g["tournament"] and any(isinstance(e, dict) for e in events):
             raise ApiError(400, "In einem Turnierspiel bleiben die Spieler fest.")
-        crew = lambda changes: [e for e in changes if isinstance(e, dict) and e["t"] in ("add", "rm", "order")]
+        crew = lambda changes: [e for e in changes if isinstance(e, dict) and e["t"] in ("add", "rm", "order", "swap")]
         if crew(events) != crew(old) and not owns_game(g, r.user):
             raise ApiError(403, "Spieler ändern darf nur, wer das Spiel angelegt hat, oder ein Admin.")
         config = json.loads(g["config"])

@@ -162,3 +162,13 @@ test('Doppel: gemeinsamer Stand, Würfe zählen für den, der wirft', () => {
   g = new Game('cricket', k, [...['T20', 'T19', 'T18', 'M', 'M', 'M', 'T17', 'T16', 'T15', 'M', 'M', 'M', 'D25', 'S25']]);
   assert.deepEqual(g.winners, [1, 2]);
 });
+test('Startspieler tauschen nur vor dem ersten Wurf', () => {
+  let g = x01([{ t: 'swap' }, '=60']);
+  assert.equal(left(g, 2), 241); assert.equal(left(g, 1), 301); assert.equal(g.cur, 1);
+  g = x01([{ t: 'swap' }, { t: 'swap' }, '=60']);
+  assert.equal(left(g, 1), 241);
+  g = x01(['S20', { t: 'swap' }]);
+  assert.equal(g.cur, 1); assert.deepEqual(g.order, [1, 2]); assert.ok(g.refuse({ t: 'swap' }));
+  assert.ok(new D.Game('x01', { players: [1], start: 301, in: 'single', out: 'double' }).refuse({ t: 'swap' }));
+  assert.ok(new D.Game('fox', { players: [1, 2], fox: 1, lead: 2, hits: 1 }).refuse({ t: 'swap' }));
+});
