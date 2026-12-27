@@ -52,7 +52,9 @@ UPDATE_API = os.environ.get("UPDATE_API", "https://api.github.com/repos/spinner1
 WLAN = {"name": os.environ.get("WLAN_NAME", ""), "password": os.environ.get("WLAN_PASSWORD", ""), "address": f"http://10.42.0.1:{PORT}"}
 RUN_DIR = os.environ.get("RUNTIME_DIRECTORY", "")  # setzt systemd, liegt im Arbeitsspeicher und ist nach dem Start leer
 
-SESSION_DAYS = 90
+# So lange gilt eine Anmeldung ohne Nutzung: mit und ohne den Haken „Angemeldet bleiben“
+STAY = 30 * 86400
+SHORT = 4 * 3600
 INVITE_DAYS = 7
 RESET_DAYS = 2
 REQUEST_DAYS = 30  # so lange bleibt eine unbearbeitete Anfrage gespeichert
@@ -71,7 +73,7 @@ CREATE TABLE IF NOT EXISTS users(
   created INTEGER NOT NULL, inviter INTEGER NOT NULL DEFAULT 0, last_login INTEGER);
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires INTEGER NOT NULL);
+  expires INTEGER NOT NULL, idle INTEGER NOT NULL DEFAULT 2592000);
 -- AUTOINCREMENT: Die Nummer eines gelöschten Spielers darf nie neu vergeben werden, sonst erbt der neue dessen Würfe.
 CREATE TABLE IF NOT EXISTS players(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -163,7 +165,10 @@ def init_db(path=DB):
             con.execute(f"ALTER TABLE {table} ADD COLUMN home INTEGER NOT NULL DEFAULT 0")
     if "last_login" not in [c[1] for c in con.execute("PRAGMA table_info(users)")]:  # aus den noch gültigen Anmeldungen ableiten
         con.execute("ALTER TABLE users ADD COLUMN last_login INTEGER")
-        con.execute("UPDATE users SET last_login = (SELECT max(expires) - ? FROM sessions WHERE user_id = users.id)", (SESSION_DAYS * 86400,))
+        con.execute("UPDATE users SET last_login = (SELECT max(expires) - ? FROM sessions WHERE user_id = users.id)", (90 * 86400,))
+    if "idle" not in [c[1] for c in con.execute("PRAGMA table_info(sessions)")]:  # vorher galt jede Anmeldung fest 90 Tage
+        con.execute(f"ALTER TABLE sessions ADD COLUMN idle INTEGER NOT NULL DEFAULT {STAY}")
+        con.execute("UPDATE sessions SET expires = min(expires, ?)", (int(time.time()) + STAY,))
     con.execute("CREATE INDEX IF NOT EXISTS games_tournament ON games(tournament)")
     con.commit()
     con.close()
@@ -598,6 +603,14 @@ def api_logout(r):
         con.execute("DELETE FROM sessions WHERE token = ?", (r.session,))
     r.set_cookie("", 0)
     return {}
+
+
+def api_logout_others(r):
+    """Alle eigenen Anmeldungen außer dieser beenden."""
+    with database(write=True) as con:
+        count = con.execute("DELETE FROM sessions WHERE user_id = ? AND token <> ? AND expires > ?", (r.user["id"], r.session, time.time())).rowcount
+    audit(r, "andere_geraete_abgemeldet", anzahl=count)
+    return {"count": count}
 
 
 def confirm_password(r, wrong):
@@ -1354,7 +1367,8 @@ def api_tournament_delete(r):
 def api_admin(r):
     """Zugänge sieht nur der Admin, offene Einladungen jeder, der einladen darf."""
     with database() as con:
-        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "last_login": u["last_login"], "own": u["id"] == r.user["id"]}
+        logins = dict(con.execute("SELECT user_id, count(*) FROM sessions WHERE expires > ? GROUP BY user_id", (time.time(),)).fetchall())
+        users = [{"id": u["id"], "name": u["name"], "username": u["username"], "role": role_of(u), "active": bool(u["active"]), "last_login": u["last_login"], "logins": logins.get(u["id"], 0), "own": u["id"] == r.user["id"]}
                  for u in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")] if r.user["admin"] else []
         invites = [{"id": i["id"], "name": i["name"], "role": role_of(i), "expires": i["expires"],
                     "mine": bool(r.user["admin"]) or i["created_by"] == r.user["id"]} for i in
@@ -1469,6 +1483,15 @@ def api_user_update(r):
             con.execute("DELETE FROM invites WHERE user_id = ?", (user["id"],))
             drop_links_by(con, user["id"])
     return {}
+
+
+def api_user_logout(r):
+    """Einen Benutzer auf allen Geräten abmelden, sein Zugang bleibt."""
+    with database(write=True) as con:
+        user = other_user(con, r)
+        count = con.execute("DELETE FROM sessions WHERE user_id = ? AND expires > ?", (user["id"], time.time())).rowcount
+    audit(r, "ueberall_abgemeldet", ziel=user["username"], anzahl=count)
+    return {"count": count}
 
 
 def api_user_delete(r):
@@ -1806,6 +1829,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("GET", r"/api/state", api_state, "all"),
     ("POST", r"/api/login", api_login, "all"),
     ("POST", r"/api/logout", api_logout, "user"),
+    ("POST", r"/api/logout/others", api_logout_others, "user"),
     ("POST", r"/api/account", api_account, "user"),
     ("POST", r"/api/invite/check", api_invite_check, "all"),
     ("POST", r"/api/invite/accept", api_invite_accept, "all"),
@@ -1854,6 +1878,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/admin/invites/([0-9]{1,15})/renew", api_invite_renew, "inviter"),
     ("PUT", r"/api/admin/users/([0-9]{1,15})", api_user_update, "admin"),
     ("DELETE", r"/api/admin/users/([0-9]{1,15})", api_user_delete, "admin"),
+    ("POST", r"/api/admin/users/([0-9]{1,15})/logout", api_user_logout, "admin"),
     ("POST", r"/api/admin/users/([0-9]{1,15})/reset", api_user_reset, "admin"),
 )]
 
@@ -1898,20 +1923,28 @@ class Handler(BaseHTTPRequestHandler):
                        + ("; Secure" if https else ""))
 
     def start_session(self, con, user_id):
-        token = secrets.token_urlsafe(32)
+        token, idle = secrets.token_urlsafe(32), STAY if self.data.get("stay") in (True, "on") else SHORT
         con.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
-        con.execute("INSERT INTO sessions VALUES(?,?,?)",
-                    (token_hash(token), user_id, int(time.time()) + SESSION_DAYS * 86400))
+        con.execute("INSERT INTO sessions(token, user_id, expires, idle) VALUES(?,?,?,?)",
+                    (token_hash(token), user_id, int(time.time()) + idle, idle))
         con.execute("UPDATE users SET last_login = ? WHERE id = ?", (int(time.time()), user_id))
-        self.set_cookie(token, SESSION_DAYS * 86400)
+        self.set_cookie(token, idle)
+
+    def keep_session(self):
+        """Die Frist läuft ab der letzten Nutzung. Nicht jedes Mal schreiben, eine kleine Ungenauigkeit genügt."""
+        now, idle = int(time.time()), self.user["idle"]
+        if now + idle - self.user["expires"] > idle // 50:
+            with database(write=True) as con:
+                con.execute("UPDATE sessions SET expires = ? WHERE token = ?", (now + idle, self.session))
+            self.set_cookie(self.token, idle)
 
     def load_user(self):
-        self.user = self.session = None
+        self.user = self.session = self.token = None
         match = re.search(rf"(?:^|;\s*){COOKIE}=([\w-]+)", self.headers.get("Cookie", ""))
         if match:
-            self.session = token_hash(match[1])
+            self.token, self.session = match[1], token_hash(match[1])
             with database() as con:
-                self.user = con.execute("SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
+                self.user = con.execute("SELECT u.*, s.expires, s.idle FROM sessions s JOIN users u ON u.id = s.user_id "
                                         "WHERE s.token = ? AND s.expires > ? AND u.active = 1",
                                         (self.session, time.time())).fetchone()
 
@@ -1956,6 +1989,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, "Das darf nur der Admin.")
             if role == "inviter" and not may_invite(self.user):
                 raise ApiError(403, "Du darfst noch niemanden einladen. Das Recht dazu gibt dir ein Admin.")
+            # Als Nutzung zählen Eingaben und das Öffnen der Seite. Was eine offene Seite von selbst nachlädt, zählt nicht.
+            if self.user and (func is api_state or method != "GET" and role != "all"):
+                self.keep_session()
             return func(self)
         raise ApiError(404, "Nicht gefunden.")
 

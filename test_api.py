@@ -507,6 +507,35 @@ def run(env):
     reset = token(call("POST", f"admin/users/{nora_id}/reset", {}, admin)[1]["path"])
     expect("Link für neues Passwort", [call("POST", "invite/accept", {"token": reset, "password": pw})[0] for pw in ("Nora-Nora-123", "Kuchen Regen Tor 7")], [400, 200])
 
+    # Angemeldet bleiben, Frist ab der letzten Nutzung, überall abmelden
+    login = lambda **more: call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7", **more})[2]
+    def sql(query, *values):
+        con = sqlite3.connect(os.path.join(env["DATA_DIR"], "dartsboard.db"))
+        rows = con.execute(query, values).fetchall()
+        con.commit()
+        con.close()
+        return rows
+    key = lambda cookie: hashlib.sha256(cookie.split("=")[1].encode()).hexdigest()
+    hours = lambda cookie: round((sql("SELECT expires FROM sessions WHERE token = ?", key(cookie))[0][0] - time.time()) / 3600, 1)
+    age = lambda cookie, left: sql("UPDATE sessions SET expires = ? WHERE token = ?", int(time.time() + left * 3600), key(cookie))
+    own, shared = login(stay="on"), login()
+    expect("Mit Haken 30 Tage, ohne 4 Stunden", (hours(own), hours(shared)), (720, 4))
+    age(own, 48)
+    age(shared, 1)
+    expect("Nachladen zählt nicht als Nutzung", (call("GET", "games", cookie=shared)[2], hours(shared)), ("", 1))
+    expect("Eingabe verlängert, auch das Cookie", (call("POST", "players", {"name": "Fristtest"}, shared)[2], hours(shared)), (shared, 4))
+    expect("Öffnen verlängert, auch das Cookie", (call("GET", "state", cookie=own)[2], hours(own)), (own, 720))
+    age(shared, -1)
+    expect("Nach Ablauf abgemeldet", (call("GET", "state", cookie=shared)[1]["user"], call("POST", "players", {"name": "Zuspät"}, shared)[0]), (None, 401))
+    call("POST", "logout/others", {}, own)  # aus früheren Schritten
+    shared = login()
+    expect("Andere Geräte abmelden", (call("POST", "logout/others", {}, own)[1], call("GET", "games", cookie=own)[0], call("GET", "games", cookie=shared)[0]), ({"count": 1}, 200, 401))
+    logins = lambda: next(u["logins"] for u in call("GET", "admin", cookie=admin)[1]["users"] if u["username"] == "nora")
+    admin_id = call("GET", "state", cookie=admin)[1]["user"]["id"]
+    expect("Admin sieht offene Anmeldungen", logins(), 1)
+    expect("Überall abmelden nur durch Admin", [call("POST", f"admin/users/{who}/logout", {}, by)[0] for who, by in ((admin_id, own), (nora_id, None), (admin_id, admin))], [403, 401, 400])
+    expect("Admin meldet Benutzer überall ab", (call("POST", f"admin/users/{nora_id}/logout", {}, admin)[1], call("GET", "games", cookie=own)[0], logins()), ({"count": 1}, 401, 0))
+
     # Gerät und Sicherung nur für Admins
     expect("Gerät und Sicherung nur für Admins", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, who)[0] for m, p in (("GET", "device"), ("POST", "backup")) for who in (nora, None)], [401] * 4)
     nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]

@@ -187,10 +187,11 @@ function ownDetails() {
   const words = user.name.split(' '), last = words.length > 1 ? words.pop() : '';
   return players.find(p => p.id === user.player) || { first: words.join(' '), last };
 }
+const stayBox = () => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'stay' }), h('span', {}, 'Angemeldet bleiben', h('small', {}, 'Nur auf deinem eigenen Gerät. Ohne Haken endet die Anmeldung nach 4 Stunden ohne Nutzung.')));
 function viewLogin() {
   gate('Anmelden', form([
     field('Benutzername', { name: 'username', autocomplete: 'username', autocapitalize: 'none', required: true }),
-    field('Passwort', { name: 'password', type: 'password', autocomplete: 'current-password', required: true }),
+    field('Passwort', { name: 'password', type: 'password', autocomplete: 'current-password', required: true }), stayBox(),
   ], 'Anmelden', async d => {
     const { renew } = await api('POST', 'login', d);
     await start();
@@ -208,14 +209,14 @@ async function viewInvite(token) {
   const password = field('Passwort', { name: 'password', type: 'password', autocomplete: 'new-password', minlength: 12, required: true }, PASSWORD_HINT);
   const done = async d => { await api('POST', 'invite/accept', { ...d, token }); history.replaceState(null, '', '#'); await start(); };
   if (info.reset) {
-    gate('Neues Passwort', h('p', {}, `Für den Benutzernamen ${info.username}.`), form([password], 'Passwort speichern', done));
+    gate('Neues Passwort', h('p', {}, `Für den Benutzernamen ${info.username}.`), form([password, stayBox()], 'Passwort speichern', done));
     return;
   }
   const fields = personFields({ first: info.name === 'Admin' ? '' : info.name, last: info.last, club: info.club, nick: info.nick, home: info.home }, true);
   gate('Willkommen', h('p', {}, info.viewer ? 'Lege deinen Zugang an. Damit siehst du bei Spielen und Turnieren zu.' : 'Lege deinen Zugang an. Unter deinem Namen erscheinst du in den Spielen.'), form([
     info.viewer ? fields[0] : fields,
     field('Benutzername', { name: 'username', minlength: 3, maxlength: 40, autocomplete: 'username', autocapitalize: 'none', required: true }, 'Zum Anmelden, ohne Leerzeichen'),
-    password,
+    password, stayBox(),
   ], 'Zugang anlegen', done));
 }
 
@@ -1532,7 +1533,10 @@ async function viewAccount() {
     field('Bisheriges Passwort', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
   ], 'Änderungen speichern', async d => { await api('POST', 'account', d); await start(); toast('Änderungen gespeichert'); }),
   user.player && !user.viewer && h('div', { class: 'device' }, h('h2', {}, 'Deine Bilder'), playerPictures(user.player), h('p', { class: 'quiet' }, 'Alle Mitspieler sehen sie neben deinem Namen.')),
-  button('Abmelden', attempt(logout), 'wide'),
+  h('div', { class: 'stack' }, button('Abmelden', attempt(logout), 'wide'), button('Auf allen anderen Geräten abmelden', attempt(async () => {
+    const { count } = await api('POST', 'logout/others');
+    toast(count ? `${count === 1 ? 'Eine andere Anmeldung' : count + ' andere Anmeldungen'} beendet` : 'Du bist sonst nirgends angemeldet');
+  }), 'wide')),
   h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set),
     !installed && button('Als App installieren', attempt(installApp), 'wide'))));
 }
@@ -1573,7 +1577,7 @@ async function viewAdmin() {
     requestSection(data, load),
     user.host ? watchSection(data, load) : '',
     user.admin ? screenSection(data, load) : '',
-    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet')),
+    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
         let next = u.role;
@@ -1582,6 +1586,7 @@ async function viewAdmin() {
         const el = dialog(u.name, h('div', { class: 'stack' },
           rolePicker(u.role, v => { next = v; save.disabled = v === u.role; }), save, h('hr'),
           button('Link für neues Passwort', attempt(async () => { const link = await api('POST', `admin/users/${u.id}/reset`); el.close(); showLink(link, `Neues Passwort für ${u.name}`); })),
+          u.logins > 0 && button('Überall abmelden', attempt(async () => { await api('POST', `admin/users/${u.id}/logout`); await load(); el.close(); toast(`${u.name} ist überall abgemeldet`); })),
           button(u.active ? 'Zugang sperren' : 'Zugang entsperren', act('', 'PUT', { active: !u.active })),
           button('Zugang löschen', () => { el.close(); confirmDialog(`Zugang von ${u.name} löschen?`, 'Anmelden geht dann nicht mehr. Der Spieler und seine Würfe bleiben, bis du ihn unter Spieler löschst.', 'Zugang löschen', async () => {
             await api('DELETE', 'admin/users/' + u.id);
