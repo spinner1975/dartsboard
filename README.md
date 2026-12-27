@@ -22,7 +22,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Andere Vereine einladen: Link oder PDF mit Termin, Adresse und Route für die Navi-App (Google Maps, Apple Karten oder andere), ohne Zugang zum Dartsboard.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
-- Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Löschen und Verwalten geht dort nicht.
+- Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Hell oder dunkel stellt man direkt am Tablet ein. Löschen und Verwalten geht dort nicht.
 - Verwaltung zeigt Temperatur, Speicher und Adresse des Geräts und lädt eine Sicherung herunter. Gibt es ein Update, steht bei Admins oben neben dem Namen ein Schild.
 - Ohne Verbindung geht ein offenes Spiel weiter und wird später nachgetragen.
 
@@ -127,7 +127,7 @@ Vor jedem Update wird die Datenbank gesichert, die letzten fünf Kopien liegen i
 Gibt es eine neuere Fassung, zeigt die Verwaltung das Admins an. Dafür fragt der Server bei GitHub nach, höchstens alle sechs Stunden.
 Ausschalten mit `UPDATE_CHECK="nein"` in `/etc/dartsboard.env`.
 
-Sicherung: als Admin auf der Seite unter Verwaltung, Gerät, oder in der Konsole mit `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`.
+Sicherung: als Admin auf der Seite unter Verwaltung, Gerät und Sicherung, oder in der Konsole mit `sudo sqlite3 /var/lib/dartsboard/dartsboard.db ".backup /root/darts.db"`.
 Zurückspielen, auch auf einem anderen Gerät:
 
     sudo dartsboard-admin restore DATEI

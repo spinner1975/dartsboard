@@ -28,6 +28,8 @@ const ICONS = {
   undo: 'M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12', up: 'm5 15 7-7 7 7', down: 'm5 9 7 7 7-7', x: 'M6 6l12 12M18 6 6 18',
   grip: 'M5 9h14M5 15h14', plus: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7', people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21c0-4 3-7 7-7s7 3 7 7M16 3a4 4 0 0 1 0 8M18 14c3 1 4 4 4 7',
   back1: 'M20 6H9l-6 6 6 6h11zM12 10l4 4M16 10l-4 4',
+  next: 'm9 5 7 7-7 7', pin: 'M12 21s7-6.500 7-11.500a7 7 0 1 0-14 0C5 14.500 12 21 12 21ZM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Z', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  tablet: 'M5 3h14v18H5zM11 18h2', drop: 'M12 3s6.500 7 6.500 11.500a6.500 6.500 0 0 1-13 0C5.500 10 12 3 12 3Z', server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01',
   admin: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', logout: 'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',
 };
 const icon = name => Board.svg('svg', { viewBox: name === 'undo' ? '0 3 24 24' : '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, Board.svg('path', { d: ICONS[name] }));
@@ -115,6 +117,8 @@ function choice(label, options, value, onchange) {
   return h('fieldset', { class: 'choice' }, h('legend', {}, label), h('div', { class: 'segments' }, options.map(([v, text]) =>
     h('label', {}, h('input', { type: 'radio', name, checked: v === value, onchange: () => onchange(v) }), h('span', {}, text)))));
 }
+/** Hell oder dunkel, gilt nur für dieses Gerät. */
+const lookChoice = () => choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set);
 function select(label, options, value, onchange) {
   const el = h('select', { onchange: () => onchange(el.value) }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text)));
   return h('label', { class: 'select' }, h('span', {}, label), el);
@@ -321,7 +325,7 @@ function visitDialog(visit, load) {
 const showVisit = v => showLink(v, `Einladung für ${v.club}`, 'Schicke den Link an den Verein. Er zeigt ohne Anmeldung Termin, Adresse und Route und gilt bis zum Tag des Termins.');
 function visitSection(data, load) {
   const { venue, visits } = data;
-  return h('section', {}, h('h2', {}, 'Anderen Verein einladen'),
+  return h('section', {},
     h('p', { class: 'quiet' }, venue ? 'Der Verein bekommt einen Link mit Termin, Adresse und Route für die Navi-App. Einen Zugang zum Dartsboard bekommt er damit nicht.'
       : user.admin ? 'Trage zuerst die Adresse eures Vereinsheims ein. Sie steht nur in den Einladungen, nicht auf der Anmeldeseite.' : 'Dafür muss ein Admin zuerst die Adresse des Vereinsheims eintragen.'),
     venue && h('p', {}, h('strong', {}, venue.host), `, ${venue.street}, ${venue.city}`),
@@ -412,7 +416,7 @@ function viewTablet() {
   const full = document.fullscreenEnabled && !installed && button('Vollbild', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}));
   page('#', '', installHint(), cups, running, h('section', {}, h('h2', {}, 'Neues Spiel'), games, rule),
     h('section', {}, h('h2', {}, 'Wer spielt?'), crew),
-    h('div', { class: 'actions left' }, button('Andere Spiele und Regeln', () => { if (ids.length) store.set('lineup', ids); go('#auswahl'); }), full), h('div', { class: 'sticky' }, start));
+    h('div', { class: 'actions left' }, button('Andere Spiele und Regeln', () => { if (ids.length) store.set('lineup', ids); go('#auswahl'); }), full), h('div', { class: 'narrow' }, lookChoice()), h('div', { class: 'sticky' }, start));
   const load = async quiet => { const before = JSON.stringify(players); await fillHome(h('div'), cups, running, quiet); if (user && JSON.stringify(players) !== before) draw(); };
   load(false);
   const timer = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 15000);
@@ -1681,7 +1685,7 @@ function screenSection(data, load) {
 /** Tablets an der Wand: kein Passwort, ein Link verbindet genau ein Gerät. */
 function tabletSection(data, load) {
   const connect = link => showLink(link, `${link.name} verbinden`, `Scanne den Code mit der Kamera des Tablets und tippe dort auf „Dieses Gerät verbinden“. Er gilt ${link.days} Tage und nur einmal.`);
-  return h('section', {}, h('h2', {}, 'Wandtablet'), h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
+  return h('section', {}, h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
     h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden')),
       button(u.logins ? 'Neu verbinden' : 'Verbinden', attempt(async () => connect(await api('POST', `admin/users/${u.id}/reset`))), 'small'),
       button('Umbenennen', () => {
@@ -1751,6 +1755,8 @@ function restoreBackup() {
       }), button('Abbrechen', () => sure.close(), 'wide'));
     }));
 }
+const deviceWarnings = d => [d.disk_free < d.disk_total * 0.1 && 'Der Speicher ist fast voll.', d.temperature >= 80 && 'Der Prozessor ist sehr heiß. Bitte für Kühlung sorgen.',
+  Math.abs(d.now - Date.now() / 1000) > 300 && `Die Uhr des Geräts geht falsch, dort ist es ${dateOf(d.now)}. Neue Spiele bekommen ein falsches Datum. Mit Internet stellt sie sich von selbst.`].filter(Boolean);
 /** Zustand des Rechners, auf dem das Dartsboard läuft, und Sicherung der Datenbank. */
 function deviceSection(update) {
   const version = h('span', {}, 'wird geprüft …');
@@ -1759,9 +1765,7 @@ function deviceSection(update) {
   const load = async () => {
     let d;
     try { d = await api('GET', 'admin/device'); } catch (e) { body.replaceChildren(h('p', { class: 'error' }, e.message)); return; }
-    const warnings = [d.disk_free < d.disk_total * 0.1 && 'Der Speicher ist fast voll.', d.temperature >= 80 && 'Der Prozessor ist sehr heiß. Bitte für Kühlung sorgen.',
-      Math.abs(d.now - Date.now() / 1000) > 300 && `Die Uhr des Geräts geht falsch, dort ist es ${dateOf(d.now)}. Neue Spiele bekommen ein falsches Datum. Mit Internet stellt sie sich von selbst.`].filter(Boolean);
-    body.replaceChildren(...warnings.map(w => h('p', { class: 'error' }, w)), facts([
+    body.replaceChildren(...deviceWarnings(d).map(w => h('p', { class: 'error' }, w)), facts([
       ['Gerät', d.model || d.host], d.address && ['Adresse im Netz', `${d.address}:${d.port}`], d.temperature !== null && ['Temperatur', `${d.temperature} °C`],
       ['Freier Speicher', `${bytes(d.disk_free)} von ${bytes(d.disk_total)}`], d.memory_total && ['Freier Arbeitsspeicher', `${bytes(d.memory_free)} von ${bytes(d.memory_total)}`],
       d.started && ['Gestartet', dateOf(d.started)], ['Programm', version], ['Dartsboard aktualisiert', dateOf(d.updated)], ['Datenbank', bytes(d.database)],
@@ -1782,7 +1786,7 @@ function deviceSection(update) {
       }));
   };
   load();
-  return h('section', {}, h('h2', {}, 'Gerät'), body);
+  return h('section', {}, body);
 }
 function requestSection(data, load) {
   const link = data.request_link;
@@ -1837,49 +1841,33 @@ async function viewAccount() {
     const { count } = await api('POST', 'logout/others');
     toast(count ? `${count === 1 ? 'Eine andere Anmeldung' : count + ' andere Anmeldungen'} beendet` : 'Du bist sonst nirgends angemeldet');
   }), 'wide')),
-  h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), choice('Darstellung', [['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']], Theme.get(), Theme.set),
+  h('div', { class: 'device' }, h('h2', {}, 'Dieses Gerät'), lookChoice(),
     !installed && button('Als App installieren', attempt(installApp), 'wide'))));
 }
 
 // ---------- Verwaltung (Admin; Einladungen und Anfragen auch, wer einladen darf) ----------
 
-async function viewAdmin() {
-  if (!user.inviter) { go('#konto'); return; }
-  const admin = h('div', { class: 'admin' }, loading());
-  page('#verwaltung', 'Verwaltung', admin);
-  const update = user.admin && askUpdate(true), device = user.admin && deviceSection(update);
-  const updateBox = h('div', { class: 'hint', hidden: true });
-  if (update) update.then(u => {
-    if (u.state !== 'new') return;
-    updateBox.replaceChildren(h('p', {}, h('strong', {}, 'Update verfügbar'), `, veröffentlicht am ${dateOf(u.released)}. Installieren in der Konsole des Geräts, Daten und Einstellungen bleiben: `, h('code', {}, 'dartsboard-admin update')));
-    updateBox.hidden = false;
-  });
-  const load = attempt(async () => {
-    const data = await api('GET', 'admin');
-    let who = '', role = 'user';
-    const name = h('input', { id: 'invite-name', maxlength: 30, required: true, autocomplete: 'off' }), last = h('input', { id: 'invite-last', maxlength: 30, autocomplete: 'off' });
-    const free = players.filter(p => !p.account && p.mine);
-    const nameField = h('div', { class: 'pair' }, h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Vorname'), name), h('div', { class: 'field' }, h('label', { for: 'invite-last' }, 'Nachname'), last));
-    admin.replaceChildren(updateBox, !data.requests.length ? '' : h('section', {}, h('h2', {}, 'Offene Anfragen'), h('ul', { class: 'people' }, data.requests.map(q =>
+const openRequests = (data, load) => data.requests.length > 0 && h('section', {}, h('h2', {}, 'Offene Anfragen'), h('ul', { class: 'people' }, data.requests.map(q =>
       h('li', {}, h('span', {}, q.name, h('small', {}, `angefragt am ${dateOf(q.created)}`)), button('Freigeben', () => approveDialog(q, load), 'small primary'),
-        button('Ablehnen', () => confirmDialog(`Anfrage von ${q.name} ablehnen?`, 'Die Anfrage wird gelöscht.', 'Ablehnen', async () => { await api('DELETE', 'admin/requests/' + q.id); await load(); }), 'small'))))),
-    h('h2', {}, 'Einladen'), h('form', { class: 'narrow', onsubmit: attempt(async ev => {
+        button('Ablehnen', () => confirmDialog(`Anfrage von ${q.name} ablehnen?`, 'Die Anfrage wird gelöscht.', 'Ablehnen', async () => { await api('DELETE', 'admin/requests/' + q.id); await load(); }), 'small')))));
+function inviteForm(data, load) {
+  let who = '', role = 'user';
+  const name = h('input', { id: 'invite-name', maxlength: 30, required: true, autocomplete: 'off' }), last = h('input', { id: 'invite-last', maxlength: 30, autocomplete: 'off' });
+  const free = players.filter(p => !p.account && p.mine);
+  const nameField = h('div', { class: 'pair' }, h('div', { class: 'field' }, h('label', { for: 'invite-name' }, 'Vorname'), name), h('div', { class: 'field' }, h('label', { for: 'invite-last' }, 'Nachname'), last));
+  return h('form', { class: 'narrow', onsubmit: attempt(async ev => {
       ev.preventDefault();
       const link = await api('POST', 'admin/invites', { role, ...(who ? { player: +who } : { name: name.value, last: last.value }) });
       showLink(link, `Einladung für ${link.name}`);
       load();
     }) }, free.length > 0 && select('Für wen', [['', 'Neue Person'], ...free.map(p => [p.id, `${p.name} (bisherige Würfe übernehmen)`])], '', v => { who = v; nameField.hidden = !!v; name.required = !v; }),
     nameField, rolePicker(role, v => { role = v; }),
-    h('button', { class: 'btn primary wide' }, 'Einladungslink erstellen')),
-    data.invites.length > 0 && h('div', {}, h('h2', {}, 'Offene Einladungen'), h('ul', { class: 'people' }, data.invites.map(i => h('li', {}, h('span', {}, i.name, h('small', {}, `${roleName(i.role)}, gilt bis ${dateOf(i.expires)}`)),
+    h('button', { class: 'btn primary wide' }, 'Einladungslink erstellen'));
+}
+const openInvites = (data, load) => data.invites.length > 0 && h('div', {}, h('h2', {}, 'Offene Einladungen'), h('ul', { class: 'people' }, data.invites.map(i => h('li', {}, h('span', {}, i.name, h('small', {}, `${roleName(i.role)}, gilt bis ${dateOf(i.expires)}`)),
       i.mine && button('Neuer Link', attempt(async () => { showLink(await api('POST', `admin/invites/${i.id}/renew`), `Einladung für ${i.name}`); load(); }), 'small'),
-      i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small'))))) || '',
-    requestSection(data, load),
-    visitSection(data, load),
-    user.host ? watchSection(data, load) : '',
-    user.admin ? screenSection(data, load) : '',
-    user.admin ? tabletSection(data, load) : '',
-    !user.admin ? '' : h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.filter(u => u.role !== 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
+      i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small')))));
+const userList = (data, load) => h('div', {}, h('h2', {}, 'Zugänge'), h('ul', { class: 'people' }, data.users.filter(u => u.role !== 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, [u.username, roleName(u.role), !u.active && 'gesperrt'].filter(Boolean).join(', ')), h('small', {}, u.last_login ? `Letzte Anmeldung: ${dateOf(u.last_login)}` : 'Noch nicht angemeldet', u.logins > 0 && `, ${u.logins === 1 ? 'eine Anmeldung' : u.logins + ' Anmeldungen'} offen`)),
       !u.own && button('Verwalten', () => {
         const act = (path, method, data2) => attempt(async () => { await api(method, 'admin/users/' + u.id + path, data2); await load(); el.close(); });
         let next = u.role;
@@ -1895,11 +1883,53 @@ async function viewAdmin() {
             ({ players } = await api('GET', 'state'));
             load();
           }); }, 'danger')));
-      }, 'small'))))),
-    !user.admin ? '' : h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
-    !user.admin ? '' : h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
-      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })),
-    !user.admin ? '' : device);
+      }, 'small')))));
+const count = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+/** Bereiche der Verwaltung: Adresse, Titel, Symbol, wer darf, Stand für die Übersicht, Inhalt der Unterseite. */
+const AREAS = [
+  ['personen', 'Personen', 'people', () => true,
+    d => [user.admin && count(d.users.filter(u => u.role !== 'tablet').length, 'Zugang', 'Zugänge'), d.invites.length ? count(d.invites.length, 'offene Einladung', 'offene Einladungen') : !user.admin && 'Einladen und Anfragen freigeben'].filter(Boolean).join(', '),
+    (d, load) => [openRequests(d, load), h('h2', {}, 'Einladen'), inviteForm(d, load), openInvites(d, load), user.admin && userList(d, load), requestSection(d, load)]],
+  ['vereine', 'Vereine einladen', 'pin', () => true,
+    d => (!d.venue ? 'Adresse des Vereinsheims fehlt noch' : d.visits.length ? `${d.visits[0].club}, ${whenText(d.visits[0])}${d.visits.length > 1 ? ` und ${d.visits.length - 1} weitere` : ''}` : 'Kein Termin geplant'),
+    (d, load) => [visitSection(d, load)]],
+  ['zuschauen', () => (user.admin ? 'Zuschauer und Bildschirm' : 'Zuschauer-Link'), 'eye', () => user.host,
+    d => [d.watch_link ? (d.watch_link.until ? `Zuschauer-Link gilt bis ${dateOf(d.watch_link.until)}` : 'Zuschauer-Link gilt unbegrenzt') : 'Zuschauer-Link aus', user.admin && `Bildschirm ${d.screen_link ? 'an' : 'aus'}`].filter(Boolean).join(', '),
+    (d, load) => [watchSection(d, load), user.admin && screenSection(d, load)]],
+  ['tablets', 'Wandtablets', 'tablet', () => user.admin,
+    d => { const all = d.users.filter(u => u.role === 'tablet'); return all.length ? `${all.filter(u => u.logins).length} von ${all.length} verbunden` : 'Noch keines eingerichtet'; },
+    (d, load) => [tabletSection(d, load)]],
+  ['aussehen', 'Aussehen', 'drop', () => user.admin, () => 'Farben und Vereinslogo',
+    () => [h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
+      h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
+      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); }))]],
+  ['geraet', 'Gerät und Sicherung', 'server', () => user.admin, () => 'Wird geladen …', (d, load, update) => [deviceSection(update)]],
+];
+const titleOf = area => (typeof area[1] === 'function' ? area[1]() : area[1]);
+/** Ohne Bereich die Übersicht: was ansteht, darunter alle Bereiche mit ihrem Stand. */
+async function viewAdmin(part) {
+  if (!user.inviter) { go('#konto'); return; }
+  const area = AREAS.find(a => a[0] === part && a[3]());
+  if (part && !area) { go('#verwaltung'); return; }
+  const admin = h('div', { class: 'admin' }, loading());
+  if (area) page('#verwaltung', '', h('div', {}, h('a', { class: 'crumb', href: '#verwaltung' }, icon('back'), 'Verwaltung'), h('h1', {}, titleOf(area))), admin);
+  else page('#verwaltung', 'Verwaltung', admin);
+  const updateBox = h('div', { class: 'hint', hidden: true });
+  const update = user.admin && (!area || part === 'geraet') && askUpdate(true);
+  if (update) update.then(u => {
+    if (u.state !== 'new') return;
+    updateBox.replaceChildren(h('p', {}, h('strong', {}, 'Update verfügbar'), `, veröffentlicht am ${dateOf(u.released)}. Installieren in der Konsole des Geräts, Daten und Einstellungen bleiben: `, h('code', {}, 'dartsboard-admin update')));
+    updateBox.hidden = false;
+  });
+  const device = !area && user.admin && api('GET', 'admin/device').then(d => deviceWarnings(d)[0] || (d.last_backup ? `Letzte Sicherung am ${dateOf(d.last_backup)}` : 'Noch keine Sicherung')).catch(() => 'Zustand, Sicherung und Programm');
+  const load = attempt(async () => {
+    const data = await api('GET', 'admin');
+    if (area) { admin.replaceChildren(...[updateBox, ...area[5](data, load, update)].filter(Boolean)); return data; }
+    admin.replaceChildren(...[updateBox, openRequests(data, load), h('ul', { class: 'areas' }, AREAS.filter(a => a[3]()).map(a => {
+      const state = h('small', {}, a[4](data));
+      if (a[0] === 'geraet') device.then(text => { state.textContent = text; });
+      return h('li', {}, h('a', { href: '#verwaltung/' + a[0] }, icon(a[2]), h('span', {}, titleOf(a), state), icon('next')));
+    }))].filter(Boolean));
     return data;
   });
   load();
@@ -1963,7 +1993,7 @@ async function viewColors() {
       await updateAppIcon(res.icon);
       showIcon();
       toast('Farben gespeichert');
-    }) }, h('div', { class: 'color-rows' }, rows), h('div', { class: 'actions left' }, h('button', { class: 'btn primary' }, 'Farben speichern'), button('Änderungen verwerfen', () => fill(saved)), button('Zurück', () => go('#verwaltung')))));
+    }) }, h('div', { class: 'color-rows' }, rows), h('div', { class: 'actions left' }, h('button', { class: 'btn primary' }, 'Farben speichern'), button('Änderungen verwerfen', () => fill(saved)), button('Zurück', () => go('#verwaltung/aussehen')))));
   fill(saved);
   await attempt(async () => { saved = (await api('GET', 'state')).colors; if (location.hash === '#farben') fill(saved); })();
 }
@@ -2122,10 +2152,11 @@ function route() {
   if (user.viewer && ['', 'neu', 'spiel', 'turnier-neu'].includes(name)) { viewWatch(); return; }
   if (user.tablet && ['', 'turnier-neu', 'konto', 'farben', 'verwaltung'].includes(name)) { viewTablet(); return; }
   if (name === 'neu') viewSetup(arg);
+  else if (name === 'verwaltung') viewAdmin(arg);
   else if (name === 'spiel' && id) viewGame(id);
   else if (name === 'auswertung' && id) viewReport(id);
   else if (name === 'turnier' && id) viewTournament(id);
-  else ({ turniere: viewTournaments, 'turnier-neu': viewTournamentSetup, farben: viewColors, verlauf: viewHistory, statistik: viewStats, spieler: viewPlayers, konto: viewAccount, verwaltung: viewAdmin }[name] || viewHome)();
+  else ({ turniere: viewTournaments, 'turnier-neu': viewTournamentSetup, farben: viewColors, verlauf: viewHistory, statistik: viewStats, spieler: viewPlayers, konto: viewAccount }[name] || viewHome)();
 }
 let offline = false;
 async function start() {
