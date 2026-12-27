@@ -568,6 +568,9 @@ def run(env):
     expect("Admin darf weiterhin", save(own_game, "open", admin)[0], 200)
     entry = lambda: next(u for u in call("GET", "admin", cookie=admin)[1]["users"] if u["id"] == tablet_id)
     expect("Rolle bleibt, Tablet-Rolle nicht vergebbar", (call("PUT", f"admin/users/{tablet_id}", {"role": "admin"}, admin)[0], call("PUT", f"admin/users/{nora_id}", {"role": "tablet"}, admin)[0], call("POST", "admin/invites", {"name": "Y", "role": "tablet"}, admin)[0], entry()["role"]), (400, 400, 400, "tablet"))
+    rename = lambda user_id, name, who=admin: call("PUT", f"admin/users/{user_id}", {"name": name}, who)[0]
+    expect("Umbenennen nur Admin, nur Tablets, nicht leer", (rename(tablet_id, "X", tablet), rename(tablet_id, "X", None), rename(nora_id, "X"), rename(tablet_id, " "), rename(tablet_id, "x" * 31), entry()["name"]), (403, 401, 400, 400, 400, "Scheibe 1"))
+    expect("Umbenannt, Tablet bleibt verbunden", (rename(tablet_id, "Scheibe links"), entry()["name"], call("GET", "state", cookie=tablet)[1]["user"]["name"]), (200, "Scheibe links", "Scheibe links"))
     key2 = call("POST", f"admin/users/{tablet_id}/reset", {}, admin)[1]["path"].split("#tablet=")[1]
     second = call("POST", "tablet/connect", {"token": key2})[2]
     expect("Neu verbinden löst das alte Gerät ab", (call("GET", "games", cookie=tablet)[0], call("GET", "games", cookie=second)[0], entry()["logins"]), (401, 200, 1))

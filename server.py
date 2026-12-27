@@ -1577,6 +1577,12 @@ def ensure_own_player(con, user):
 def api_user_update(r):
     with database(write=True) as con:
         user = other_user(con, r)
+        if "name" in r.data:
+            if role_of(user) != "tablet":
+                raise ApiError(400, "Umbenennen geht hier nur bei Wandtablets.")
+            name = text(r.data, "name", "Name", 30)
+            con.execute("UPDATE users SET name = ? WHERE id = ?", (name, user["id"]))
+            audit(r, "tablet_umbenannt", ziel=user["username"], name=name)
         if "role" in r.data:
             role = wanted_role(r)
             if role_of(user) == "tablet":

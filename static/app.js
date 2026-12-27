@@ -153,10 +153,30 @@ function page(current, title, ...body) {
   app.replaceChildren(
     h('header', { class: 'top' }, brand(),
       h('nav', { 'aria-label': 'Hauptmenü' }, NAV.map(([href, text]) => h('a', { href, 'aria-current': href === current ? 'page' : null }, href === '#' && user.viewer ? 'Live' : text))),
-      user.tablet ? h('div', { class: 'account' }, h('span', {}, user.name)) : h('div', { class: 'account' }, h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
+      user.tablet ? h('div', { class: 'account' }, h('span', {}, user.name)) : h('div', { class: 'account' }, user.admin && updateSign(), h('a', { href: '#konto', 'aria-current': current === '#konto' ? 'page' : null }, user.name),
         user.inviter && h('a', { href: '#verwaltung', class: 'icon-btn', title: 'Verwaltung', 'aria-label': 'Verwaltung', 'aria-current': current === '#verwaltung' ? 'page' : null }, icon('admin')),
         iconButton('logout', 'Abmelden', attempt(logout)))),
     h('main', {}, title && h('h1', {}, title), ...body));
+}
+/** Fragt den Server höchstens stündlich, ob es ein Update gibt. fresh: jetzt fragen, zum Beispiel nach dem Installieren. */
+let updateAsked = 0, updateInfo = null, updateKnown = false;
+function askUpdate(fresh = false) {
+  if (fresh || Date.now() - updateAsked > 3600000) {
+    updateAsked = Date.now();
+    updateInfo = api('GET', 'admin/update').catch(() => ({}));
+    updateInfo.then(u => {
+      const first = !updateKnown; // nur beim ersten Erscheinen blinken, nicht bei jedem Seitenwechsel
+      updateKnown = u.state === 'new';
+      document.querySelectorAll('.top .update').forEach(el => { el.hidden = !updateKnown; if (first) el.classList.add('blink'); });
+    });
+  }
+  return updateInfo;
+}
+/** Schild neben dem Namen, nur für Admins. Es führt in die Verwaltung, dort steht der Befehl zum Installieren. */
+function updateSign() {
+  const el = h('a', { href: '#verwaltung', class: 'update', title: 'Update verfügbar', 'aria-label': 'Update verfügbar, zur Verwaltung', hidden: !updateKnown }, 'Update');
+  askUpdate();
+  return el;
 }
 const brand = () => h('a', { href: '#', class: 'brand' }, clubLogo(), 'Dartsboard');
 async function logout() { await api('POST', 'logout'); user = null; go('#'); route(); }
@@ -424,7 +444,7 @@ async function loadRest() {
     const [{ done }, state] = await Promise.all([api('GET', 'games'), api('GET', 'state')]);
     if (!rest || !state.user) return;
     if (program && state.app !== program && !playing()) { location.reload(); return; } // neue Fassung auf dem Server
-    ({ players } = state);
+    ({ user, players } = state); // ein Admin kann das Tablet umbenannt haben
     rest.replaceChildren(pausePicture(done.filter(g => g.status === 'done').slice(0, 5), user.name));
     showClock(rest.querySelector('.clock'));
   } catch { /* beim nächsten Mal wieder */ }
@@ -1664,6 +1684,14 @@ function tabletSection(data, load) {
   return h('section', {}, h('h2', {}, 'Wandtablet'), h('p', { class: 'quiet' }, 'Für ein Tablet neben der Scheibe, an dem alle spielen. Es braucht kein Passwort, bleibt dauerhaft verbunden und kann nichts löschen oder verwalten.'),
     h('ul', { class: 'people' }, data.users.filter(u => u.role === 'tablet').map(u => h('li', {}, h('span', {}, u.name, h('small', {}, u.logins ? `verbunden seit ${dateOf(u.last_login)}` : 'nicht verbunden')),
       button(u.logins ? 'Neu verbinden' : 'Verbinden', attempt(async () => connect(await api('POST', `admin/users/${u.id}/reset`))), 'small'),
+      button('Umbenennen', () => {
+        const el = dialog(`${u.name} umbenennen`, form([field('Name', { name: 'name', value: u.name, maxlength: 30, required: true, autocomplete: 'off' }, 'Steht oben am Tablet und im Pausenbild')], 'Speichern', async d => {
+          await api('PUT', 'admin/users/' + u.id, { name: d.name });
+          el.close();
+          await load();
+          toast('Umbenannt');
+        }));
+      }, 'small'),
       u.logins > 0 && button('Abmelden', () => confirmDialog(`${u.name} abmelden?`, 'Am Tablet geht dann nichts mehr, bis du es neu verbindest.', 'Abmelden', async () => { await api('POST', `admin/users/${u.id}/logout`); await load(); }), 'small'),
       button('Entfernen', () => confirmDialog(`${u.name} entfernen?`, 'Das Tablet verliert den Zugang. Die Spiele, die dort gespielt wurden, bleiben.', 'Entfernen', async () => { await api('DELETE', 'admin/users/' + u.id); await load(); }), 'small')))),
     h('div', { class: 'actions left' }, button('Tablet hinzufügen', () => {
@@ -1819,7 +1847,7 @@ async function viewAdmin() {
   if (!user.inviter) { go('#konto'); return; }
   const admin = h('div', { class: 'admin' }, loading());
   page('#verwaltung', 'Verwaltung', admin);
-  const update = user.admin && api('GET', 'admin/update').catch(() => ({})), device = user.admin && deviceSection(update);
+  const update = user.admin && askUpdate(true), device = user.admin && deviceSection(update);
   const updateBox = h('div', { class: 'hint', hidden: true });
   if (update) update.then(u => {
     if (u.state !== 'new') return;
