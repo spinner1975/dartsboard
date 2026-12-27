@@ -19,6 +19,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
 - Mit dem Haken „Angemeldet bleiben“ endet eine Anmeldung erst nach 30 Tagen ohne Nutzung, sonst nach 4 Stunden. Jeder kann seine anderen Geräte abmelden, ein Admin jeden Benutzer.
+- Andere Vereine einladen: Link oder PDF mit Termin, Adresse und Route für die Navi-App (Google Maps, Apple Karten oder andere), ohne Zugang zum Dartsboard.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, lädt sich nach einem Update selbst neu.
 - Wandtablet neben der Scheibe (Admin): einmal per QR-Code verbinden, kein Passwort. Spiel und Spieler antippen und loslegen, nach 5 Minuten Pause erscheinen Uhrzeit und letzte Ergebnisse. Löschen und Verwalten geht dort nicht.
@@ -48,13 +49,13 @@ Turnier auf zwei Scheiben:
 |---|---|
 | Zuschauer | laufende Spiele, Turniere, Verlauf und Statistik ansehen, sonst nichts |
 | Benutzer | spielen, Spieler anlegen, Statistik ansehen |
-| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer oder Zuschauer |
+| Benutzer, darf einladen | zusätzlich einladen und Zugangsanfragen freigeben, immer als Benutzer oder Zuschauer; andere Vereine zu einem Termin einladen |
 | Benutzer, darf einladen und Zuschauer-Link | zusätzlich den Zuschauer-Link einschalten (höchstens eine Woche), erneuern und abschalten |
 | Admin | alles, auch Zugänge, Rollen und QR-Code verwalten |
 
 Alle außer Zuschauern dürfen an laufenden Spielen mitschreiben. Beendete Spiele ändern, abbrechen und löschen sowie in einem Turnier kampflos werten darf
 nur, wer das Spiel oder Turnier angelegt hat, und jeder Admin. Offene Einladungen erneuert oder zieht zurück, wer sie erstellt hat, oder ein Admin.
-Wird jemand gesperrt, gelöscht oder herabgestuft, verfallen die Links, die er erzeugt hat.
+Wird jemand gesperrt, gelöscht oder herabgestuft, verfallen die Einladungslinks, die er erzeugt hat. Einladungen an andere Vereine bleiben, sie geben keinen Zugang.
 
 Die Rolle legt ein Admin beim Einladen oder Freigeben fest und kann sie jederzeit ändern.
 

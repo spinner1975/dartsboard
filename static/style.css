@@ -375,6 +375,8 @@ summary { cursor: pointer; min-height: 2.75rem; display: flex; align-items: cent
 .admin > :not(form, ul, :first-child) { margin: 1.5rem 0 0; }
 .admin > div { display: grid; gap: .8rem; }
 a.btn { text-decoration: none; }
+.visit { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; margin: 0; }
+.visit dt { color: var(--soft); } .visit dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .poster, .sheet { display: none; }
 @page { size: A4; margin: 1.5cm; }
 @media print {
@@ -406,6 +408,8 @@ a.btn { text-decoration: none; }
   .poster.two { font-size: 1.15rem; padding-top: 1rem; } .poster.two .qr { width: 7.5cm; margin: .6rem auto; }
   .poster .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 1cm; } .poster .steps h2 { font-size: 1.3rem; } .poster .steps p { margin: .2rem 0; }
   .poster .club { width: 5cm; height: 5cm; }
+  .visit-sheet { gap: .55cm; padding-top: 0; font-size: 1.35rem; overflow-wrap: anywhere; } .visit-sheet .club { width: 3cm; height: 3cm; } .visit-sheet h1 { font-size: 4rem; } .visit-sheet h2 { font-size: 1.9rem; }
+  .visit-sheet .qr { width: 6cm; } .visit-sheet .note { font-size: 1.05rem; }
 }
 hr { width: 100%; margin: .4rem 0; border: 0; border-top: 1px solid var(--line); }
 

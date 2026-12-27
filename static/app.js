@@ -64,7 +64,7 @@ async function api(method, path, data) {
 const attempt = fn => async ev => {
   const el = ev && ev.currentTarget;
   if (el && 'disabled' in el) el.disabled = true;
-  try { await fn(ev); } catch (error) {
+  try { return await fn(ev); } catch (error) {
     if (!(error instanceof Failure)) throw error;
     toast(error.message, true);
   } finally { if (el && 'disabled' in el) el.disabled = false; }
@@ -235,6 +235,83 @@ async function viewRequest(token) {
     await api('POST', 'request', { ...d, token });
     gate('Anfrage gesendet', h('p', {}, 'Nach der Freigabe kannst du dich mit deinem Benutzernamen und Passwort anmelden.'), button('Zur Anmeldung', () => go('#'), 'primary'));
   }));
+}
+
+// ---------- Einladung an einen anderen Verein ----------
+
+const whenText = v => new Date(`${v.day}T${v.clock}`).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + `, ${v.clock} Uhr`;
+/** Links für Navi-Apps. Google Maps geht überall, notfalls im Browser. Erst beim Antippen erfährt der Dienst etwas. */
+const routes = venue => {
+  const to = encodeURIComponent(`${venue.street}, ${venue.city}`);
+  return { google: 'https://www.google.com/maps/dir/?api=1&destination=' + to, apple: 'https://maps.apple.com/?daddr=' + to, other: 'geo:0,0?q=' + to };
+};
+/** Die Seite hinter dem Link: Termin, Adresse und Route, ohne Anmeldung. */
+async function viewVisit(token) {
+  gate('Einladung', loading());
+  let visit, venue;
+  try { ({ visit, venue } = await api('POST', 'visit', { token })); } catch (e) {
+    gate('Einladung', h('p', {}, e.message));
+    return;
+  }
+  const to = routes(venue), link = (label, href, cls = '') => h('a', { class: 'btn wide ' + cls, href, target: href.startsWith('https') ? '_blank' : null, rel: 'noopener noreferrer' }, label);
+  gate(visit.occasion, h('p', {}, h('strong', {}, venue.host), ' lädt ', h('strong', {}, visit.club), ' herzlich ein.'),
+    h('dl', { class: 'visit' }, h('dt', {}, 'Wann'), h('dd', {}, whenText(visit)), h('dt', {}, 'Wo'), h('dd', {}, venue.street, h('br'), venue.city),
+      venue.hint && [h('dt', {}, 'Anfahrt'), h('dd', {}, venue.hint)], visit.note && [h('dt', {}, 'Nachricht'), h('dd', {}, visit.note)]),
+    link('Route mit Google Maps', to.google, 'primary'),
+    /iPhone|iPad|Macintosh/.test(navigator.userAgent) && link('Route mit Apple Karten', to.apple),
+    /Android/.test(navigator.userAgent) && link('Andere Navi-App', to.other));
+}
+/** Einladung auf Papier oder als PDF, der QR-Code öffnet die Route direkt. */
+const printVisit = (visit, venue) => printSheet(h('div', { class: 'poster visit-sheet' }, clubLogo(), h('h1', {}, 'Einladung'),
+  h('p', {}, h('strong', {}, venue.host), ' lädt ', h('strong', {}, visit.club), ' herzlich ein.'),
+  h('div', {}, h('h2', {}, visit.occasion), h('p', {}, whenText(visit))), h('div', {}, h('p', {}, venue.street, h('br'), venue.city), venue.hint && h('p', { class: 'note' }, venue.hint)), visit.note && h('p', { class: 'note' }, visit.note),
+  h('div', {}, qrSvg(routes(venue).google), h('p', { class: 'note' }, 'Code scannen und Route in Google Maps öffnen'))), `Einladung ${visit.club} ${visit.day}`);
+function venueDialog(venue, load) {
+  const v = venue || {};
+  const el = dialog('Adresse des Vereinsheims', form([
+    field('Euer Verein', { name: 'host', value: v.host, maxlength: 60, required: true, autocomplete: 'off' }, 'So steht er in der Einladung'),
+    field('Straße und Hausnummer', { name: 'street', value: v.street, maxlength: 80, required: true, autocomplete: 'off' }),
+    field('PLZ und Ort', { name: 'city', value: v.city, maxlength: 60, required: true, autocomplete: 'off' }),
+    field('Hinweis zur Anfahrt', { name: 'hint', value: v.hint, maxlength: 200, autocomplete: 'off', placeholder: 'Parkplatz hinter der Halle' }, 'Freiwillig'),
+  ], 'Speichern', async d => {
+    const saved = await api('PUT', 'admin/venue', d);
+    el.close();
+    await load();
+    toast('Adresse gespeichert');
+    if (!venue) checkRoute(saved.venue);
+  }));
+}
+/** Eine falsch geschriebene Adresse fiele sonst erst dem Gast auf. */
+const checkRoute = venue => dialog('Stimmt die Route?', h('p', {}, 'Öffne sie einmal und prüfe, ob das Ziel richtig ist. Dabei geht die Adresse an Google.'),
+  h('a', { class: 'btn primary wide', href: routes(venue).google, target: '_blank', rel: 'noopener noreferrer' }, 'Route testen'));
+function visitDialog(visit, load) {
+  const v = visit || { occasion: 'Freundschaftsspiel' }, list = 'l' + Math.random().toString(36).slice(2);
+  const el = dialog(visit ? 'Einladung ändern' : 'Verein einladen', form([
+    field('Verein', { name: 'club', value: v.club, maxlength: 60, required: true, autocomplete: 'off', list }), h('datalist', { id: list }, [...new Set(players.map(p => p.club).filter(Boolean))].sort().map(c => h('option', { value: c }))),
+    field('Anlass', { name: 'occasion', value: v.occasion, maxlength: 60, required: true, autocomplete: 'off' }),
+    h('div', { class: 'pair' }, field('Datum', { name: 'day', type: 'date', value: v.day, min: new Date().toLocaleDateString('sv-SE'), required: true }), field('Uhrzeit', { name: 'clock', type: 'time', value: v.clock, required: true })),
+    field('Nachricht', { name: 'note', value: v.note, maxlength: 300, autocomplete: 'off' }, 'Freiwillig'),
+  ], visit ? 'Speichern' : 'Einladung erstellen', async d => {
+    const { id } = await api(visit ? 'PUT' : 'POST', 'admin/visits' + (visit ? '/' + visit.id : ''), d);
+    el.close();
+    const data = await load(), made = data && data.visits.find(x => x.id === id);
+    if (visit) toast('Geändert, der Link bleibt derselbe'); else if (made) showVisit(made);
+  }));
+}
+const showVisit = v => showLink(v, `Einladung für ${v.club}`, 'Schicke den Link an den Verein. Er zeigt ohne Anmeldung Termin, Adresse und Route und gilt bis zum Tag des Termins.');
+function visitSection(data, load) {
+  const { venue, visits } = data;
+  return h('section', {}, h('h2', {}, 'Anderen Verein einladen'),
+    h('p', { class: 'quiet' }, venue ? 'Der Verein bekommt einen Link mit Termin, Adresse und Route für die Navi-App. Einen Zugang zum Dartsboard bekommt er damit nicht.'
+      : user.admin ? 'Trage zuerst die Adresse eures Vereinsheims ein. Sie steht nur in den Einladungen, nicht auf der Anmeldeseite.' : 'Dafür muss ein Admin zuerst die Adresse des Vereinsheims eintragen.'),
+    venue && h('p', {}, h('strong', {}, venue.host), `, ${venue.street}, ${venue.city}`),
+    visits.length > 0 && h('ul', { class: 'people' }, visits.map(v => h('li', {}, h('span', {}, v.club, h('small', {}, v.occasion), h('small', {}, whenText(v))),
+      button('Link', () => showVisit(v), 'small'), venue && button('Drucken', () => printVisit(v, venue), 'small'),
+      v.mine && button('Ändern', () => visitDialog(v, load), 'small'),
+      v.mine && button('Löschen', () => confirmDialog(`Einladung für ${v.club} löschen?`, 'Der Link geht dann nicht mehr. Der Verein erfährt davon nichts, sag am besten selbst Bescheid.', 'Löschen', async () => { await api('DELETE', 'admin/visits/' + v.id); await load(); }), 'small')))),
+    h('div', { class: 'actions left' }, venue && button('Verein einladen', () => visitDialog(null, load), 'primary'),
+      user.admin && button(venue ? 'Adresse ändern' : 'Adresse eintragen', () => venueDialog(venue, load), venue ? '' : 'primary'),
+      venue && user.admin && button('Route testen', () => checkRoute(venue))));
 }
 
 // ---------- Startseite ----------
@@ -1770,6 +1847,7 @@ async function viewAdmin() {
       i.mine && button('Neuer Link', attempt(async () => { showLink(await api('POST', `admin/invites/${i.id}/renew`), `Einladung für ${i.name}`); load(); }), 'small'),
       i.mine && button('Zurückziehen', attempt(async () => { await api('DELETE', 'admin/invites/' + i.id); load(); }), 'small'))))) || '',
     requestSection(data, load),
+    visitSection(data, load),
     user.host ? watchSection(data, load) : '',
     user.admin ? screenSection(data, load) : '',
     user.admin ? tabletSection(data, load) : '',
@@ -1794,6 +1872,7 @@ async function viewAdmin() {
     !user.admin ? '' : h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
       pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })),
     !user.admin ? '' : device);
+    return data;
   });
   load();
 }
@@ -2006,6 +2085,7 @@ function route() {
   if (name.startsWith('einladung=')) { viewInvite(name.slice(10)); return; }
   if (name.startsWith('tablet=')) { viewConnect(name.slice(7)); return; }
   if (name.startsWith('anfrage=')) { viewRequest(name.slice(8)); return; }
+  if (name.startsWith('verein=')) { viewVisit(name.slice(7)); return; }
   if (name.startsWith('zuschauen=')) { viewWatch(name.slice(10)); return; }
   if (name.startsWith('bildschirm=')) { viewWatch(name.slice(11), true); return; }
   if (!user) { viewLogin(); return; }

@@ -576,6 +576,36 @@ def run(env):
     for path in (f"admin/users/{tablet_id}", f"games/{own_game}", f"games/{foreign_game}", f"players/{guest_id}"):
         expect(f"Aufräumen {path.split('/')[0]}", call("DELETE", path, cookie=admin)[0], 200)
 
+    # Einladungen an andere Vereine
+    day = lambda more: time.strftime("%Y-%m-%d", time.localtime(time.time() + more * 86400))
+    venue = {"host": "SV Beispiel", "street": "Musterweg 1", "city": "12345 Musterstadt", "hint": ""}
+    visit = {"club": "DC Gast", "occasion": "Freundschaftsspiel", "day": day(7), "clock": "19:30", "note": "Bitte\n eigene Darts"}
+    look = lambda key: call("POST", "visit", {"token": key})
+    expect("Ohne Adresse keine Vereinseinladung", call("POST", "admin/visits", visit, admin)[0], 409)
+    nora_now = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
+    expect("Adresse nur durch Admin", [call("PUT", "admin/venue", venue, who)[0] for who in (nora_now, None, admin)], [403, 401, 200])
+    expect("Adresse geprüft", [call("PUT", "admin/venue", {**venue, **bad}, admin)[0] for bad in ({"street": ""}, {"city": 5}, {"hint": "x" * 201}, {"street": "ß" * 80})], [400] * 4)
+    expect("Einladen nur mit Recht", [call("POST", "admin/visits", visit, who)[0] for who in (nora_now, None)], [403, 401])
+    expect("Termin geprüft", [call("POST", "admin/visits", {**visit, **bad}, admin)[0] for bad in ({"day": day(-1)}, {"day": "2027-02-30"}, {"day": "20270201"}, {"clock": "24:00"}, {"clock": "7:00"}, {"club": " "}, {"day": None}, {"note": "x" * 301})], [400] * 8)
+    visit_id = call("POST", "admin/visits", visit, admin)[1]["id"]
+    listed = lambda who=admin: next(v for v in call("GET", "admin", cookie=who)[1]["visits"] if v["id"] == visit_id)
+    key = listed()["path"].split("#verein=")[1]
+    expect("Gast sieht Termin und Adresse, sonst nichts", look(key)[:2], (200, {"visit": {**visit, "note": "Bitte eigene Darts"}, "venue": venue}))
+    expect("Falscher Schlüssel", [look(k)[0] for k in ("x", "", None, 5, ["a"], "ü")], [404] * 6)
+    call("PUT", f"admin/users/{nora_id}", {"role": "inviter"}, admin)
+    expect("Fremde Einladung sehen, aber nicht ändern", (listed(nora_now)["mine"], call("PUT", f"admin/visits/{visit_id}", visit, nora_now)[0], call("DELETE", f"admin/visits/{visit_id}", cookie=nora_now)[0]), (False, 403, 403))
+    own_visit = call("POST", "admin/visits", visit, nora_now)[1]["id"]
+    expect("Eigene ändern und löschen", (call("PUT", f"admin/visits/{own_visit}", visit, nora_now)[0], call("DELETE", f"admin/visits/{own_visit}", cookie=nora_now)[0], call("DELETE", f"admin/visits/{own_visit}", cookie=nora_now)[0]), (200, 200, 404))
+    call("PUT", f"admin/users/{nora_id}", {"role": "user"}, admin)
+    call("PUT", f"admin/visits/{visit_id}", {**visit, "clock": "20:00"}, admin)
+    expect("Geändert, Link bleibt", (look(key)[1]["visit"]["clock"], listed()["path"].endswith(key)), ("20:00", True))
+    sql("UPDATE visits SET day = ? WHERE id = ?", day(0), visit_id)
+    expect("Am Tag selbst gültig", look(key)[0], 200)
+    sql("UPDATE visits SET day = ? WHERE id = ?", day(-1), visit_id)
+    expect("Danach vorbei", (look(key)[0], call("GET", "admin", cookie=admin)[1]["visits"]), (404, []))
+    call("POST", "admin/visits", visit, admin)  # steht unten in der Sicherung
+    expect("Vergangene wird aufgeräumt", len(call("GET", "admin", cookie=admin)[1]["visits"]), 1)
+
     # Gerät und Sicherung nur für Admins
     expect("Gerät und Sicherung nur für Admins", [call(m, f"admin/{p}", {"current": "Kuchen Regen Tor 7"}, who)[0] for m, p in (("GET", "device"), ("POST", "backup")) for who in (nora, None)], [401] * 4)
     nora = call("POST", "login", {"username": "nora", "password": "Kuchen Regen Tor 7"})[2]
@@ -785,6 +815,7 @@ def restore_tests(env, admin, nora, copy):
                     "falscher Typ": changed("UPDATE games SET started = 'x' WHERE id = (SELECT min(id) FROM games)"),
                     "kaputtes JSON": changed("UPDATE games SET events = '{' WHERE id = (SELECT min(id) FROM games)"),
                     "falsche Farbe": changed("INSERT OR REPLACE INTO settings VALUES('farben', '{\"farbe\": \"<script>\"}')"),
+                    "falsche Adresse": changed("UPDATE settings SET value = '{\"host\": 1}' WHERE key = 'vereinsheim'"), "falscher Termin": changed("UPDATE visits SET day = 'x'"),
                     "neuere Fassung": changed("ALTER TABLE users ADD COLUMN neu TEXT"), "kein Admin": changed("UPDATE users SET admin = 0")}
             server_answers = {}
             for name, data in evil.items():
@@ -809,7 +840,7 @@ def restore_tests(env, admin, nora, copy):
             with open(path, "wb") as file:
                 file.write(copy)
             wanted = sqlite3.connect(path)
-            expect("Stand der Sicherung", [ask(f"SELECT * FROM {t}") == wanted.execute(f"SELECT * FROM {t}").fetchall() for t in ("users", "players", "games", "tournaments", "pictures", "settings", "requests")], [True] * 7)
+            expect("Stand der Sicherung", [ask(f"SELECT * FROM {t}") == wanted.execute(f"SELECT * FROM {t}").fetchall() for t in ("users", "players", "games", "tournaments", "pictures", "settings", "requests", "visits")], [True] * 8)
             wanted.close()
             expect("Alle abgemeldet", (ask("SELECT count(*) FROM sessions"), send(copy, admin)[0]), ([(0,)], 401))
             kept = [n for n in os.listdir(data_dir) if ".web-" in n]

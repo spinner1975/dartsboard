@@ -28,9 +28,9 @@ import tempfile
 import threading
 import time
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 BIND = os.environ.get("BIND", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "3008"))
@@ -103,6 +103,10 @@ CREATE TABLE IF NOT EXISTS pictures(
   player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE, kind TEXT NOT NULL,
   version TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(player_id, kind));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Einladungen an andere Vereine. Der Schlüssel zeigt nur Termin und Adresse, er gibt keinen Zugang und steht deshalb im Klartext.
+CREATE TABLE IF NOT EXISTS visits(
+  id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, club TEXT NOT NULL, occasion TEXT NOT NULL, day TEXT NOT NULL, clock TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS games_status ON games(status, started);
 """
 
@@ -947,6 +951,97 @@ def api_screen_key_off(r):
     return {}
 
 
+# ---------- Einladungen an andere Vereine ----------
+
+MAX_VISITS = 50
+VENUE = (("host", "den Namen eures Vereins", 60), ("street", "Straße und Hausnummer", 80), ("city", "PLZ und Ort", 60), ("hint", "Hinweis zur Anfahrt", 200))
+DAY, CLOCK = r"[0-9]{4}-[0-9]{2}-[0-9]{2}", r"([01][0-9]|2[0-3]):[0-5][0-9]"
+
+
+def api_venue_save(r):
+    """Adresse des Vereinsheims. Sie steht nur in den Einladungen, nicht auf der Anmeldeseite."""
+    venue = {key: re.sub(r"\s+", " ", text(r.data, key, label, limit, key != "hint")) for key, label, limit in VENUE}
+    if len(quote(f"{venue['street']}, {venue['city']}")) > 340:  # sonst passt der Link zur Route nicht in den QR-Code
+        raise ApiError(400, "Die Adresse ist zu lang.")
+    with database(write=True) as con:
+        save_setting(con, "vereinsheim", venue)
+    audit(r, "vereinsheim_geaendert")
+    return {"venue": venue}
+
+
+def visit_from(r):
+    """Angaben einer Einladung prüfen: Verein, Anlass, Tag, Uhrzeit, Nachricht."""
+    club, occasion, note = (re.sub(r"\s+", " ", text(r.data, *field)) for field in (
+        ("club", "den Verein", 60), ("occasion", "den Anlass", 60), ("note", "Nachricht", 300, False)))
+    day, clock = text(r.data, "day", "das Datum", 10), text(r.data, "clock", "die Uhrzeit", 5)
+    try:
+        when = date.fromisoformat(day) if re.fullmatch(DAY, day) else None
+    except ValueError:
+        when = None
+    if not when or not re.fullmatch(CLOCK, clock):
+        raise ApiError(400, "Datum oder Uhrzeit ist ungültig.")
+    if when < date.today():
+        raise ApiError(400, "Das Datum liegt in der Vergangenheit.")
+    return club, occasion, day, clock, note
+
+
+def open_visits(con):
+    """Bis einschließlich des Tages; danach gilt der Link nicht mehr."""
+    return con.execute("SELECT * FROM visits WHERE day >= ? ORDER BY day, clock, id", (date.today().isoformat(),)).fetchall()
+
+
+def api_visit_create(r):
+    values = visit_from(r)
+    with database(write=True) as con:
+        if not load_setting(con, "vereinsheim", None):
+            raise ApiError(409, "Zuerst muss ein Admin die Adresse des Vereinsheims eintragen.")
+        con.execute("DELETE FROM visits WHERE day < ?", (date.today().isoformat(),))
+        if len(open_visits(con)) >= MAX_VISITS:
+            raise ApiError(409, f"Mehr als {MAX_VISITS} offene Vereinseinladungen gehen nicht. Bitte erst alte löschen.")
+        new = con.execute("INSERT INTO visits(token, club, occasion, day, clock, note, created_by, created) VALUES(?,?,?,?,?,?,?,?)",
+                          (secrets.token_urlsafe(16), *values, r.user["id"], int(time.time()))).lastrowid
+    audit(r, "vereinseinladung_erstellt", verein=values[0])
+    return {"id": new}
+
+
+def own_visit(con, r):
+    row = con.execute("SELECT * FROM visits WHERE id = ?", (r.arg,)).fetchone()
+    if not row:
+        raise ApiError(404, "Diese Einladung gibt es nicht mehr.")
+    if not r.user["admin"] and row["created_by"] != r.user["id"]:
+        raise ApiError(403, "Das darf nur, wer die Einladung erstellt hat, oder ein Admin.")
+    return row
+
+
+def api_visit_update(r):
+    """Der Link bleibt derselbe, der andere Verein sieht sofort den neuen Stand."""
+    values = visit_from(r)
+    with database(write=True) as con:
+        own_visit(con, r)
+        con.execute("UPDATE visits SET club = ?, occasion = ?, day = ?, clock = ?, note = ? WHERE id = ?", (*values, r.arg))
+    audit(r, "vereinseinladung_geaendert", verein=values[0])
+    return {"id": r.arg}
+
+
+def api_visit_delete(r):
+    with database(write=True) as con:
+        row = own_visit(con, r)
+        con.execute("DELETE FROM visits WHERE id = ?", (r.arg,))
+    audit(r, "vereinseinladung_geloescht", verein=row["club"])
+    return {}
+
+
+def api_visit(r):
+    """Die Seite für den eingeladenen Verein: nur Termin und Adresse."""
+    given = r.data.get("token")
+    with database() as con:
+        venue = load_setting(con, "vereinsheim", None)
+        row = next((v for v in open_visits(con) if isinstance(given, str) and hmac.compare_digest(v["token"].encode(), given.encode())), None)
+    if not row or not venue:
+        raise ApiError(404, "Diese Einladung gibt es nicht mehr oder der Termin ist vorbei. Bitte beim einladenden Verein nachfragen.")
+    return {"visit": {key: row[key] for key in ("club", "occasion", "day", "clock", "note")}, "venue": venue}
+
+
 # ---------- Spieler ----------
 
 def list_players(con, user):
@@ -1390,8 +1485,11 @@ def api_admin(r):
         requests, key = [dict(q) for q in open_requests(con)], request_key(con)
         watch, until = watch_key(con) if may_watch_link(r.user) else None, watch_until(con)
         screen = screen_key(con) if r.user["admin"] else None
+        venue = load_setting(con, "vereinsheim", None)
+        visits = [{**{key: v[key] for key in ("id", "club", "occasion", "day", "clock", "note")}, "path": f"/#verein={v['token']}", "base": PUBLIC_URL,
+                   "mine": bool(r.user["admin"]) or v["created_by"] == r.user["id"]} for v in open_visits(con)]
     link = {"path": f"/#anfrage={key}", "base": PUBLIC_URL} if key else None
-    return {"users": users, "invites": invites, "requests": requests, "request_link": link,
+    return {"users": users, "invites": invites, "requests": requests, "request_link": link, "venue": venue, "visits": visits,
             "screen_link": {"path": f"/#bildschirm={screen}", "base": PUBLIC_URL} if screen else None,
             "watch_link": {"path": f"/#zuschauen={watch}", "base": PUBLIC_URL, "until": until} if watch else None}
 
@@ -1693,7 +1791,7 @@ def api_power(r):
 backup_lock = threading.Lock()
 TEMP = "zwischenablage-"
 # Zurückgespielte Tabellen, Eltern vor Kindern. Anmeldungen und Einladungen einer Sicherung gelten nie.
-RESTORED = ("users", "players", "tournaments", "games", "requests", "pictures", "settings")
+RESTORED = ("users", "players", "tournaments", "games", "requests", "pictures", "settings", "visits")
 JSON_COLUMNS = {("games", "config"): dict, ("games", "events"): list, ("games", "result"): dict, ("tournaments", "config"): dict,
                 ("tournaments", "players"): list, ("tournaments", "walkovers"): dict, ("settings", "value"): object}
 NOT_A_BACKUP = "Das ist keine gültige Sicherung von Dartsboard. Es wurde nichts geändert."
@@ -1753,6 +1851,11 @@ def valid_row(table, kinds, row):
         return isinstance(stored, dict) and all(key in COLORS and isinstance(c, str) and re.fullmatch("#[0-9a-f]{6}", c) for key, c in stored.items())
     if table == "settings" and values["key"] in ("app_symbol", "vereinslogo"):
         return isinstance(json.loads(values["value"]), dict)
+    if table == "settings" and values["key"] == "vereinsheim":
+        stored = json.loads(values["value"])
+        return isinstance(stored, dict) and set(stored) == {key for key, _, _ in VENUE} and all(isinstance(v, str) for v in stored.values())
+    if table == "visits":
+        return bool(re.fullmatch(DAY, values["day"]) and re.fullmatch(CLOCK, values["clock"]) and re.fullmatch(r"[\w-]{22}", values["token"], re.ASCII))
     return True
 
 
@@ -1881,6 +1984,11 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/request/check", api_request_check, "all"),
     ("POST", r"/api/request", api_request, "all"),
     ("POST", r"/api/watch", api_watch, "all"),
+    ("POST", r"/api/visit", api_visit, "all"),
+    ("PUT", r"/api/admin/venue", api_venue_save, "admin"),
+    ("POST", r"/api/admin/visits", api_visit_create, "inviter"),
+    ("PUT", r"/api/admin/visits/([0-9]{1,15})", api_visit_update, "inviter"),
+    ("DELETE", r"/api/admin/visits/([0-9]{1,15})", api_visit_delete, "inviter"),
     ("POST", r"/api/admin/watch-key", api_watch_key_new, "host"),
     ("PUT", r"/api/admin/watch-key", api_watch_key_days, "host"),
     ("DELETE", r"/api/admin/watch-key", api_watch_key_off, "host"),
