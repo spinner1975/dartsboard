@@ -80,7 +80,9 @@ def run(env):
     anna_id = call("POST", "players", {"name": "Anna"}, admin)[1]["id"]
     expect("Name doppelt", call("POST", "players", {"name": "anna"}, admin)[0], 409)
     expect("Umlaut doppelt", [call("POST", "players", {"name": n}, admin)[0] for n in ("Ömer", "ömer")], [200, 409])
+    outdated = call("POST", "admin/invites", {"player": anna_id}, admin)[1]
     link = call("POST", "admin/invites", {"player": anna_id}, admin)[1]
+    expect("Neue Einladung ersetzt die alte desselben Spielers", call("POST", "invite/check", {"token": token(outdated["path"])})[0], 404)
     expect("Einladung nennt den Spieler", call("POST", "invite/check", {"token": token(link["path"])})[1]["name"], "Anna")
     status, _, anna = accept(token(link["path"]), "anna", "Anna")
     expect("Einladung übernimmt vorhandenen Spieler", call("GET", "state", cookie=anna)[1]["user"]["player"], anna_id)

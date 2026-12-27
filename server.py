@@ -1701,6 +1701,7 @@ def api_invite_create(r):
         if player is not None:
             row = free_player(con, r, player)
             name, last, club, nick = row["name"], row["last"], row["club"], row["nick"]
+            con.execute("DELETE FROM invites WHERE player_id = ? AND user_id IS NULL", (player,))  # je Spieler gilt nur der neueste Link
         else:
             name, last, club, nick, _ = person(r.data)
             ensure_player_name_free(con, name, nick=nick)

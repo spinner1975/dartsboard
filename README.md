@@ -19,6 +19,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
   einen Zugang an, den ein Admin freigibt. Ein vorhandener Spieler kann seinen Zugang samt alter Würfe übernehmen.
 - Passwörter ab 12 Zeichen; leicht zu erratende (Reihen, übliche Wörter, eigener Name oder Verein) lehnt der Server ab.
 - Mit dem Haken „Angemeldet bleiben“ endet eine Anmeldung erst nach 30 Tagen ohne Nutzung, sonst nach 4 Stunden. Jeder kann seine anderen Geräte abmelden, ein Admin jeden Benutzer.
+- Angelegte Spieler per QR-Code einladen: Knopf „Einladen“ unter Spieler. Sie bekommen einen eigenen Zugang und behalten ihre bisherigen Würfe.
 - Andere Vereine einladen: Link oder PDF mit Termin, Adresse und Route für die Navi-App (Google Maps, Apple Karten oder andere), ohne Zugang zum Dartsboard.
 - Zuschauer-Link (für einen Tag oder eine Woche, vom Admin auch 30 Tage oder unbegrenzt, jederzeit abschaltbar): laufende Spiele und Turniere ohne Anmeldung ansehen. Zeigt nur Spitznamen oder Vornamen.
 - Eigener, dauerhafter Link für einen Bildschirm im Vereinsheim (Admin): in den Pausen mit Vereinslogo, Uhrzeit und letzten Ergebnissen, beim Turnier mit Plan, laufenden Spielen und den nächsten Paarungen je Scheibe, lädt sich nach einem Update selbst neu.

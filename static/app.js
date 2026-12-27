@@ -1795,6 +1795,23 @@ const playerPictures = (id, saved = () => {}) => [['photo', 'Profilbild', 'Wird 
 
 // ---------- Spieler ----------
 
+/** QR-Code, mit dem ein angelegter Spieler seinen eigenen Zugang bekommt. Meldet sich, sobald er ihn eingerichtet hat. */
+async function invitePlayer(p, joined) {
+  const link = await api('POST', 'admin/invites', { player: p.id });
+  const el = showLink(link, `${p.name} einladen`, `${p.first}, scanne den Code mit deinem Handy. Danach wählst du Benutzername und Passwort, deine bisherigen Würfe bleiben. Der Code gilt ${link.days} Tage, nur einmal und nur für dich.`);
+  const timer = setInterval(async () => {
+    if (!el.isConnected) { clearInterval(timer); return; }
+    if (document.visibilityState !== 'visible') return;
+    const state = await api('GET', 'state').catch(() => null), now = state && state.user && state.players.find(x => x.id === p.id);
+    if (!now || !now.account || !el.isConnected) return;
+    clearInterval(timer);
+    ({ user, players } = state);
+    el.close();
+    toast(`${now.name} hat jetzt einen Zugang`);
+    joined();
+  }, 3000);
+}
+
 function viewPlayers() {
   const list = h('ul', { class: 'people' });
   const draw = () => list.replaceChildren(...players.map(p => h('li', {}, picturesOf(p.id), h('span', {}, p.name, (p.nick || p.club || p.account) && h('small', {}, [nickText(p), p.club, p.account && 'mit Zugang'].filter(Boolean).join(', '))),
@@ -1806,6 +1823,7 @@ function viewPlayers() {
         draw();
       }));
     }, 'small'),
+    p.mine && !p.account && can('invite') && button('Einladen', attempt(() => invitePlayer(p, draw)), 'small'),
     p.mine && !p.account && button('Löschen', () => confirmDialog(`${p.name} löschen?`, 'Der Spieler verschwindet aus der Auswahl und aus der Statistik. In alten Spielen steht dann „Gelöschter Spieler“. Das geht nicht rückgängig.', 'Löschen',
       async () => { players = (await api('DELETE', 'players/' + p.id)).players; draw(); }), 'small'))));
   draw();
@@ -1834,7 +1852,7 @@ function showLink(link, title, text = `Der Link gilt ${link.days} Tage und nur e
     try { await navigator.clipboard.writeText(url); toast('Link kopiert'); } catch { box.select(); toast('Bitte den markierten Link kopieren'); }
   };
   const box = h('input', { readonly: true, value: url, 'aria-label': 'Link', onfocus: () => box.select() });
-  dialog(title, h('p', {}, text), qrSvg(url), box, h('div', { class: 'actions' },
+  return dialog(title, h('p', {}, text), qrSvg(url), box, h('div', { class: 'actions' },
     navigator.share && button('Teilen', () => navigator.share({ title: 'Dartsboard', text: title, url }).catch(() => {})), button('Link kopieren', copy, 'primary')));
 }
 /** Aushang: im Druck erscheint nur diese Seite. */
