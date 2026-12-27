@@ -902,10 +902,11 @@ function cricketTable(game) {
 // ---------- Diagramme ----------
 
 /** Linien mit Fadenkreuz. series: [{name, slot, points: [[x, y], ...]}], xText(x): Beschriftung des Punkts. */
-function lineChart(series, { xText, yText = v => v, label }) {
+/** print: feste Breite fürs Papier, dort unterscheiden sich die Linien auch durch ihr Muster. */
+function lineChart(series, { xText, yText = v => v, label, print = 0 }) {
   const box = h('figure', { class: 'chart' }), tip = h('div', { class: 'tip', hidden: true });
   const draw = () => {
-    const W = Math.max(260, box.clientWidth), H = 220, L = 40, B = 24, T = 10, Rr = 12;
+    const W = print || Math.max(260, box.clientWidth), H = 220, L = 40, B = 24, T = 10, Rr = 12;
     const xs = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b), ys = series.flatMap(s => s.points.map(p => p[1]));
     const max = Math.max(...ys, 1), step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(s => max / s <= 5) || 1000, top = Math.ceil(max / step) * step;
     const x = v => L + (xs.length < 2 ? 0.5 : (v - xs[0]) / (xs.at(-1) - xs[0])) * (W - L - Rr), y = v => T + (1 - Math.max(0, v) / top) * (H - T - B);
@@ -934,8 +935,9 @@ function lineChart(series, { xText, yText = v => v, label }) {
     s.addEventListener('pointermove', hover);
     s.addEventListener('pointerdown', hover);
     s.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
-    box.replaceChildren(...[series.length > 1 && h('figcaption', { class: 'legend' }, series.map(l => h('span', {}, h('i', { class: 'key s' + l.slot }), l.name))), s, tip].filter(Boolean));
+    box.replaceChildren(...[series.length > 1 && h('figcaption', { class: 'legend' }, series.map(l => h('span', {}, print ? Board.svg('svg', { viewBox: '0 0 34 8', width: 34, height: 8 }, Board.svg('line', { x1: 0, x2: 34, y1: 4, y2: 4, class: 'line s' + l.slot })) : h('i', { class: 'key s' + l.slot }), l.name))), s, tip].filter(Boolean));
   };
+  if (print) { draw(); return box; }
   let width = 0;
   new ResizeObserver(() => { if (box.clientWidth !== width) { width = box.clientWidth; draw(); } }).observe(box);
   return box;
@@ -1088,6 +1090,12 @@ async function viewReport(id) {
   const showHits = pid => { const p = all.find(x => x.id === +pid); heatBox.replaceChildren(p ? hitMap(own(p).hits) : ''); };
   if (all.length) showHits(all[0].id);
   const rows = all.length ? Stats.facts(g.mode, own(all[0])).map((r, i) => r[0]).filter(k => !k.startsWith('Schnellste')) : [];
+  const keyTable = () => table(['', ...all.map(p => nameOf(p.id))], rows.map(k => [k, ...all.map(p => (Stats.facts(g.mode, own(p)).find(r => r[0] === k) || ['', '–'])[1])]));
+  const courseTitle = g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme', xText = v => (v ? `Aufnahme ${v}` : 'Start');
+  const printReport = () => printSheet(sheet('Spielbericht', head, `${gameTitle(g)} vom ${dateOf(g.started)}`,
+    h('ol', { class: 'result' }, ranked.map((p, i) => h('li', {}, h('span', {}, p.active && ranked.length > 1 && !(game.winners.length > 1 && game.winners.includes(p.id)) && `${i + 1}. `, sideName(g, p.id), !p.active && ' (rausgenommen)'), h('b', {}, game.summary(p))))),
+    lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, courseTitle), lineChart(lines, { xText, label: 'Spielverlauf', print: 680 })),
+    h('section', { class: all.length > 5 ? 'many' : '' }, h('h2', {}, 'Kennzahlen'), keyTable())), `Spielbericht ${gameKind(g)} ${dayOf(g.started)}`);
   page('#verlauf', head, h('p', { class: 'quiet' }, `${gameTitle(g)} vom ${dateOf(g.started)}`),
     h('div', { class: 'actions left' },
       (g.status === 'open' || g.status === 'aborted' && g.mine) && button(user.viewer ? 'Zuschauen' : 'Weiterspielen', attempt(async () => {
@@ -1095,12 +1103,12 @@ async function viewReport(id) {
         go('#spiel/' + id);
       }), 'primary'),
       g.tournament && button('Zum Turnier', () => go('#turnier/' + g.tournament)),
+      g.status !== 'open' && all.length > 0 && button('Drucken', attempt(printReport)),
       g.deletable && button('Spiel löschen', () => askDelete(g))),
     h('ol', { class: 'ranking' }, ranked.map((p, i) => h('li', { class: game.winners.includes(p.id) ? 'won' : '' }, h('span', {}, game.playOn && p.active && `${i + 1}. `, game.members(p.id).map(picturesOf), sideName(g, p.id), !p.active && h('small', {}, 'rausgenommen')), h('b', {}, game.summary(p))))),
-    lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme'),
-      lineChart(lines, { xText: v => (v ? `Aufnahme ${v}` : 'Start'), label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
-    all.length > 0 && h('section', {}, h('h2', {}, 'Kennzahlen'), table(['', ...all.map(p => nameOf(p.id))],
-      rows.map(k => [k, ...all.map(p => (Stats.facts(g.mode, own(p)).find(r => r[0] === k) || ['', '–'])[1])]))),
+    lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, courseTitle),
+      lineChart(lines, { xText, label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
+    all.length > 0 && h('section', {}, h('h2', {}, 'Kennzahlen'), keyTable()),
     all.length > 0 && h('section', {}, h('div', { class: 'row' }, h('h2', {}, 'Trefferbild'), all.length > 1 && select('Spieler', all.map(p => [p.id, nameOf(p.id)]), all[0].id, showHits)), heatBox),
     all.length > 0 && h('section', {}, h('h2', {}, 'Alle Aufnahmen'), table(['Aufnahme', ...all.map(p => nameOf(p.id))],
       Array.from({ length: most }, (_, i) => [i + 1, ...all.map(p => { const t = p.turns[i]; return t ? h('span', {}, turnText(t), (g.mode === 'x01' && t.sum === undefined || g.mode === 'cricket' || g.mode === 'shanghai') && h('small', {}, ` = ${t.score}`)) : ''; })]))));
@@ -1214,13 +1222,56 @@ function matchSides(t, m) {
     h('span', { class: 'side' + (m.winner && m.winner === p ? ' won' : '') }, h('span', {}, p ? cupName(t, p) : m.bye ? 'Freilos' : 'Noch offen'),
       h('b', {}, m.bye || !p || !m.a || !m.b ? '' : m.walkover ? (m.winner === p ? 'kampflos' : '') : m.legs[i])))];
 }
+const cupTable = (t, p) => table(['Platz', t.doubles ? 'Team' : 'Spieler', 'Spiele', 'Siege', 'Legs'], p.table.map(r => [r.place, cupName(t, r.id), r.played, r.wins, `${r.plus}:${r.minus}`]), 'standings');
 /** Tabelle und Plan eines Turniers, "card" zeichnet eine Paarung. */
 function planSections(t, p, card) {
-  return [p.table && h('section', {}, h('h2', {}, 'Tabelle'), table(['Platz', t.doubles ? 'Team' : 'Spieler', 'Spiele', 'Siege', 'Legs'], p.table.map(r => [r.place, cupName(t, r.id), r.played, r.wins, `${r.plus}:${r.minus}`]), 'standings')),
+  return [p.table && h('section', {}, h('h2', {}, 'Tabelle'), cupTable(t, p)),
     h('section', {}, h('h2', {}, t.kind === 'ko' ? 'Turnierbaum' : 'Alle Spiele'), t.kind === 'ko'
       ? h('div', { class: 'bracket' + (t.doubles ? ' doubles' : ''), tabindex: 0, role: 'group', 'aria-label': 'Turnierbaum, seitlich scrollen' }, p.rounds.map((r, i) => h('div', { class: 'round' }, h('h3', {}, r.name), h('div', { class: 'ties' }, r.matches.map(card)),
         p.third && i === p.rounds.length - 1 && h('div', { class: 'third' }, h('h3', {}, p.third.name), card(p.third)))))
       : h('div', { class: 'rounds' + (t.doubles ? ' doubles' : '') }, p.rounds.map(r => h('div', { class: 'stack' }, h('h3', {}, r.name), r.matches.map(card)))))];
+}
+/** Bestwerte aus allen beendeten Legs eines Turniers als [Bezeichnung, Wert, Namen]. games: Spiele mit allen Würfen. */
+function cupBests(t, games) {
+  const sums = new Map();
+  for (const g of games.filter(x => x.tournament === t.id && x.status === 'done')) {
+    const game = Stats.load(g);
+    for (const id of game.players.keys()) sums.set(id, Stats.add(sums.get(id) || Stats.blank(), game, id));
+  }
+  const best = (label, get, text, low = false) => {
+    const all = [...sums].map(([id, s]) => [id, get(s)]).filter(([, v]) => v > 0 && isFinite(v));
+    if (!all.length) return null;
+    const top = Math[low ? 'min' : 'max'](...all.map(x => x[1])), who = all.filter(x => x[1] === top).map(x => nameOf(x[0]));
+    return [label, text(top), who.length > 4 ? `${who.slice(0, 3).join(', ')} und ${who.length - 3} weitere` : who.join(', ')];
+  };
+  const key = Stats.KEY[t.mode], n = v => Stats.num(v);
+  return [best(key.label, key.get, v => Stats.num(v, key.digits)),
+    ...(t.mode === 'x01' ? [best('Höchste Aufnahme', s => s.x01.high, n), best('Höchstes Checkout', s => s.x01.checkout, n), best('Meiste 180er', s => s.x01.n180, n),
+      best('Kürzestes Leg', s => s.x01.best[t.config.start], v => `${v} Darts`, true)] : [best('Beste Aufnahme', s => s.cricket.best, v => `${v} Treffer`)])].filter(Boolean);
+}
+/** Plätze 1 bis 3. Ohne Spiel um Platz 3 teilen sich ihn die Verlierer der Halbfinale. */
+function podium(t, p) {
+  const top = p.places.filter(([n]) => n <= 3), semi = p.rounds.at(-2);
+  return t.kind === 'ko' && !p.third && p.done && semi ? [...top, ...semi.matches.filter(m => m.loser).map(m => [3, m.loser])] : top;
+}
+async function printCup(t, p) {
+  const { games } = await api('GET', 'stats'), bests = cupBests(t, games), top = podium(t, p);
+  const result = m => (m.walkover ? `${cupName(t, m.winner)} kampflos` : m.legs[0] + m.legs[1] ? m.legs.join(' : ') : '–');
+  await printSheet(sheet(p.done ? 'Turnierbericht' : 'Zwischenstand', t.name, `${cupText(t)}, ${dayOf(t.created)}`,
+    p.table ? h('section', {}, h('h2', {}, p.done ? 'Endstand' : 'Tabelle'), cupTable(t, p))
+      : top.length > 0 && h('ol', { class: 'result' }, [...top, ...p.places.filter(([n]) => n > 3)].map(([n, x]) => h('li', {}, h('span', {}, `${n}. ${cupName(t, x)}`)))),
+    bests.length > 0 && h('section', {}, h('h2', {}, 'Bestwerte'), table(['', 'Wert', t.doubles ? 'Spieler' : 'Wer'], bests, 'bests')),
+    h('section', {}, h('h2', {}, 'Alle Ergebnisse'), h('div', { class: 'all-results' }, [...p.rounds, ...(p.third ? [{ name: p.third.name, matches: [p.third] }] : [])].map(r => h('div', {}, h('h3', {}, r.name),
+      h('ul', {}, r.matches.filter(m => !m.bye).map(m => h('li', {}, h('span', {}, [m.a, m.b].map((x, i) => [i ? ' gegen ' : '', h(x && m.winner === x ? 'strong' : 'span', {}, x ? cupName(t, x) : 'noch offen')])), h('b', {}, result(m)))))))))), `${t.name} ${dayOf(t.created)}`);
+}
+/** Urkunden für die ersten drei Plätze, im Doppel eine je Spieler. */
+function certificates(t, p) {
+  const all = podium(t, p).flatMap(([n, x]) => Tournament.team(t, x).map((id, i, team) => ({ n, id, partner: team[1 - i] })));
+  const paper = ({ n, id, partner }) => h('div', { class: 'cert' }, clubLogo() || h('div', { class: 'cert-board' }, Board.draw().root), h('h1', {}, 'Urkunde'), h('p', { class: 'place' }, `${n}. Platz`), h('p', { class: 'winner' }, fullName(id)),
+    partner && h('p', {}, `im Doppel mit ${fullName(partner)}`), h('p', {}, 'beim Turnier'), h('p', { class: 'cup' }, t.name), h('p', {}, `${gameKind(t)}, ${KINDS[t.kind]}, ${dayOf(t.created)}`), h('p', { class: 'sign' }, 'Unterschrift'));
+  const print = list => attempt(() => printSheet(h('div', { class: 'sheet' }, list.map(paper)), `Urkunde ${t.name}`));
+  dialog('Urkunden drucken', h('ul', { class: 'people' }, all.map(c => h('li', {}, h('span', {}, fullName(c.id), h('small', {}, `${c.n}. Platz`)), button('Drucken', print([c]), 'small')))),
+    all.length > 1 && button(`Alle ${all.length} drucken`, print(all), 'primary wide'));
 }
 async function viewTournament(id) {
   page('#turniere', '', loading());
@@ -1282,6 +1333,7 @@ async function viewTournament(id) {
       next.length > 0 && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.slice(0, 6).map(m => h('li', {}, h('span', {}, versus(m), h('small', {}, stand(m))),
         many ? button('Ansehen', () => details(m), 'small') : (m.open || !user.viewer) && button(m.open ? goOn() : 'Starten', attempt(() => (m.open ? go('#spiel/' + m.open) : startMatch(t, m))), m.open ? 'small' : 'small primary')))),
       next.length > 6 && h('p', { class: 'quiet' }, `Danach sind noch ${next.length - 6} weitere Spiele bereit, du findest sie im Plan.`)),
+      p.matches.some(m => m.winner && !m.bye) && h('div', { class: 'actions left' }, button(p.done ? 'Turnierbericht drucken' : 'Zwischenstand drucken', attempt(() => printCup(t, p))), p.done && button('Urkunden drucken', () => certificates(t, p))),
       planSections(t, p, matchCard),
       t.mine && h('div', { class: 'actions left' }, !p.done && button('Scheiben ändern', changeBoards), button('Turnier löschen', () => confirmDialog('Turnier löschen?', 'Der Turnierplan verschwindet endgültig. Die gespielten Legs bleiben im Verlauf und in der Statistik.', 'Turnier löschen', async () => { await api('DELETE', 'tournaments/' + id); go('#turniere'); }))));
     const bracket = document.querySelector('.bracket');
@@ -1483,12 +1535,18 @@ const printWlan = w => printSheet(h('div', { class: 'poster two' }, h('h1', {}, 
     h('div', {}, h('h2', {}, '1. Mit dem WLAN verbinden'), qrSvg(`WIFI:T:WPA;S:${w.name};P:${w.password};;`), h('p', {}, 'Name: ', h('strong', {}, w.name)), h('p', {}, 'Passwort: ', h('strong', {}, w.password))),
     h('div', {}, h('h2', {}, '2. Seite öffnen'), qrSvg(w.address), h('p', {}, h('strong', {}, w.address.replace('http://', ''))))),
   h('p', {}, 'Dieses WLAN hat kein Internet. Fragt das Handy nach, bitte verbunden bleiben.'), clubLogo()));
-async function printSheet(poster) {
-  document.body.append(poster);
-  await poster.querySelector('.club')?.decode().catch(() => {}); // sonst fehlt das Logo im Druck, wenn es noch lädt
-  window.addEventListener('afterprint', () => poster.remove(), { once: true });
+async function printSheet(paper, name) {
+  document.querySelectorAll('body > .poster, body > .sheet').forEach(old => old.remove()); // nicht jeder Browser meldet das Ende des Druckens
+  document.body.append(paper);
+  await Promise.all([...paper.querySelectorAll('img')].map(img => img.decode().catch(() => {}))); // sonst fehlt das Logo im Druck, wenn es noch lädt
+  const title = 'Dartsboard';
+  if (name) document.title = name; // schlägt der Browser als Dateinamen vor, wenn man als PDF speichert
+  window.addEventListener('afterprint', () => { paper.remove(); document.title = title; }, { once: true });
   window.print();
 }
+const dayOf = s => dateOf(s, false);
+/** Druckseite mit Logo und Überschrift. */
+const sheet = (kind, title, about, ...body) => h('div', { class: 'sheet' }, h('header', {}, h('div', {}, h('p', {}, kind), h('h1', {}, title), h('p', {}, about)), clubLogo()), ...body);
 const WATCH_DAYS = [[1, '1 Tag'], [7, '1 Woche'], [30, '30 Tage'], [0, 'Unbegrenzt']];
 function watchSection(data, load) {
   const link = data.watch_link;
