@@ -971,8 +971,7 @@ async function viewGame(id) {
     /** 1, 2 oder 3 lange gedrückt: mit so vielen Darts ausgemacht, ohne Eintippen und Nachfrage. */
     const finish = n => {
       const p = game.current;
-      if (!finishable(game) || Date.now() - busy < 400) return;
-      if (!Darts.canFinish(p.left, game.config.out, n)) { toast(`${p.left} geht nicht mit ${n === 1 ? 'einem Dart' : n + ' Darts'}.`, true); return; }
+      if (!finishable(game, n) || Date.now() - busy < 400) return;
       if (push(`=${p.left}/${n}`)) { busy = Date.now(); value = ''; draw(); }
     };
     const ok = () => { if (value) enter(+value); else toast('Erst die Punkte der Aufnahme eintippen.', true); };
@@ -987,10 +986,10 @@ async function viewGame(id) {
       if (d > 3) return key(d, () => type(d));
       let timer, held = false;
       const off = () => { clearTimeout(timer); b.classList.remove('holding'); };
-      const b = key(d, () => { if (!held) type(d); held = false; }, { class: 'hold', onpointerdown: ev => {
+      const b = key(d, () => { if (!held) type(d); held = false; }, { class: 'hold', 'data-n': d, onpointerdown: ev => {
         off();
         held = false;
-        if (ev.button || b.disabled || !finishable(game)) return;
+        if (ev.button || b.disabled || !finishable(game, d)) return;
         b.classList.add('holding');
         timer = setTimeout(() => { off(); held = true; finish(d); }, 600);
       }, onpointerup: off, onpointerleave: off, onpointercancel: off, oncontextmenu: ev => ev.preventDefault() });
@@ -1005,9 +1004,9 @@ async function viewGame(id) {
       const p = game && game.current;
       out.classList.toggle('prompt', !value);
       out.textContent = value || (!p ? '' : game.turn ? 'Diese Aufnahme hat mit einzelnen Würfen begonnen. Bitte auf der Scheibe oder im Zahlenfeld zu Ende eintragen.' : wayOut(game) || `${nameOf(p.id)} wirft, Punkte eintippen`);
-      const can = !!game && finishable(game);
-      el.classList.toggle('can-finish', can);
-      if (can && !value) out.append(h('small', {}, 'Geschafft? 1, 2 oder 3 Darts: Zahl gedrückt halten'));
+      const can = game ? [1, 2, 3].filter(n => finishable(game, n)) : []; // nur womit der Rest wirklich zu schaffen ist
+      for (const b of el.querySelectorAll('.hold')) b.classList.toggle('can', can.includes(+b.dataset.n));
+      if (can.length && !value) out.append(h('small', {}, `Geschafft? ${can.length > 1 ? `${can.slice(0, -1).join(', ')} oder 3` : '3'} gedrückt halten`));
       for (const b of el.querySelectorAll('button')) b.disabled = !!(game && game.turn);
       if (!value) restKey.disabled = true;
     }
@@ -1219,7 +1218,7 @@ function lastTurn(game) {
 }
 
 /** Kann der Werfer mit dieser Aufnahme ausmachen? */
-const finishable = game => game.mode === 'x01' && !game.over && !game.turn && game.current.in && Darts.canFinish(game.current.left, game.config.out, 3);
+const finishable = (game, darts = 3) => game.mode === 'x01' && !game.over && !game.turn && game.current.in && Darts.canFinish(game.current.left, game.config.out, darts);
 /** Was es zum Ausmachen oder Anfangen zu wissen gibt, sonst "". */
 function wayOut(game) {
   const p = game.current, way = p.in ? Darts.checkout(p.left, game.config.out, game.dartsLeft) : null;

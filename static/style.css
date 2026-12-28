@@ -279,11 +279,11 @@ main > section:empty { display: none; }
 .sums .quick button { background: var(--h1); color: var(--ink); }
 .sums .rest-key { font: 600 1rem/1.1 "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif; padding: 0 .8rem; min-height: 2.75rem; }
 .sums button:disabled { opacity: .45; }
-/* Mit drei Darts auszumachen: Rest in Grün, 1 bis 3 lange drücken beendet das Leg */
+/* Mit drei Darts auszumachen: Rest in Grün, eine grüne Ziffer lange drücken beendet das Leg */
 .can-finish .now .big, .can-finish .seat.on strong { color: var(--go, #5dff7f); }
 .sums .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.sums.can-finish .hold { background: linear-gradient(#0a4d22, #0a4d22) no-repeat 0 0 / 0 100% #14803c; border-color: #14803c; color: #fff; }
-.sums.can-finish .hold.holding { background-size: 100% 100%; transition: background-size .6s linear; }
+.sums .hold.can { background: linear-gradient(#0a4d22, #0a4d22) no-repeat 0 0 / 0 100% #14803c; border-color: #14803c; color: #fff; }
+.sums .hold.can.holding { background-size: 100% 100%; transition: background-size .6s linear; }
 .sums .ok { background: var(--field); border-color: var(--field); color: var(--on-field); font-size: 1.2rem; }
 .sum-line { display: flex; justify-content: space-between; align-items: center; gap: .6rem; min-height: 3rem; font-weight: 600; }
 .sum-line output { font: 700 3rem/1 var(--num); }

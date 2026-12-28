@@ -9,7 +9,7 @@ Ein Python-Programm ohne weitere Pakete, die Daten liegen in einer SQLite-Datei.
 - Turniere: K.-o. (2 bis 32 Spieler, Freilose, Spiel um Platz 3) und jeder gegen jeden (bis 16), je 1 bis 5 Gewinnlegs, als Einzel oder Doppel (Zweierteams mit gemeinsamem Punktestand). Auf bis zu 8 Scheiben gleichzeitig, der Plan verteilt die Spiele.
 - Bei 301 bis 1001 können die Übrigen nach dem Sieg um die Plätze weiterspielen.
 - Training: Shanghai, Around the Clock, Fuchsjagd.
-- Eingabe über Dartscheibe, Zahlenfeld, (bei 301 bis 1001) die Summe der Aufnahme mit Schnelltasten oder dem Rest (ist er mit drei Darts auszumachen, beendet langes Drücken auf 1, 2 oder 3 das Leg mit so vielen Darts), zu zweit mit beiden Spielern groß nebeneinander, oder (bei Cricket) die Tafel mit einer Zeile je Spieler, jederzeit umschaltbar.
+- Eingabe über Dartscheibe, Zahlenfeld, (bei 301 bis 1001) die Summe der Aufnahme mit Schnelltasten oder dem Rest (ist er mit drei Darts auszumachen, beendet langes Drücken auf eine grüne 1, 2 oder 3 das Leg mit so vielen Darts), zu zweit mit beiden Spielern groß nebeneinander, oder (bei Cricket) die Tafel mit einer Zeile je Spieler, jederzeit umschaltbar.
 - Spieler mit Vorname, Nachname, Spitzname und Verein; Pflicht ist nur der Vorname. Im Spiel steht der Spitzname, wenn es einen gibt.
 - Spieler vor und während des Spiels hinzufügen, rausnehmen und verschieben. Sie bleiben gespeichert, bis man sie löscht.
 - Bilder: ein Vereinslogo für die ganze Seite (Admin), dazu je Spieler ein Profilbild und ein eigenes Vereinslogo. Mit dem Haken „Eigener Verein“ nimmt ein Spieler automatisch das Logo der Seite.
