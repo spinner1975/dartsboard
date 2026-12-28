@@ -2555,7 +2555,7 @@ function viewWatch(token, screen = false) {
   let main = h('main', {}, loading());
   const awake = async () => { try { if (alive && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch { /* nicht überall möglich */ } };
   const back = () => { awake(); if (document.visibilityState === 'visible') { clearTimeout(timer); load(); } };
-  leave = () => { alive = false; clearTimeout(timer); clearInterval(ticker); if (cheers) cheers.stop(); document.removeEventListener('visibilitychange', back); if (lock) lock.release().catch(() => {}); players = before; };
+  leave = () => { alive = false; clearTimeout(timer); clearInterval(ticker); if (cheers) cheers.stop(); window.removeEventListener('resize', fit); document.documentElement.style.fontSize = ''; document.removeEventListener('visibilitychange', back); if (lock) lock.release().catch(() => {}); players = before; };
   document.addEventListener('visibilitychange', back);
   awake();
   if (!token) { page('#', '', loading()); main = app.querySelector('main'); }
@@ -2572,6 +2572,25 @@ function viewWatch(token, screen = false) {
     };
     ticker = setInterval(tick, 2000);
     main.addEventListener('drawn', tick);
+    main.addEventListener('drawn', fit);
+    window.addEventListener('resize', fit);
+  }
+  /** Am Bildschirm scrollt niemand: Die laufenden Spiele müssen mit allen Spielern ganz zu sehen sein. */
+  function fit() {
+    const root = document.documentElement, games = main.querySelector('.live-games');
+    root.style.fontSize = '';
+    app.classList.remove('beside');
+    if (!games) return;
+    const card = games.firstChild;
+    card.style.minHeight = '';
+    // Nach der ersten Aufnahme kommt noch die Zeile „Zuletzt“ dazu, dann soll nichts umspringen
+    const later = card.querySelector('.now') && !card.querySelector('.last') ? 45 : 0;
+    const fits = () => games.getBoundingClientRect().bottom + window.scrollY + later + 6 <= window.innerHeight;
+    if (fits()) return;
+    if (app.classList.contains('one') && card.querySelector('.others') && window.innerWidth > window.innerHeight && window.innerWidth >= 704) app.classList.add('beside');
+    const size = parseFloat(getComputedStyle(root).fontSize);
+    for (let part = .95; !fits() && part > .5; part -= .05) root.style.fontSize = size * part + 'px';
+    if (app.classList.contains('beside')) card.style.minHeight = window.innerHeight - window.scrollY - card.getBoundingClientRect().top - 12 + 'px';
   }
 
   async function load() {

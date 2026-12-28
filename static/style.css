@@ -564,6 +564,8 @@ html:has(.watch) { font-size: clamp(16px, 1.15vw, 40px); }
 .live-game h2 { padding: .5rem 1rem; font-size: 1.05rem; background: var(--field); color: var(--on-field); }
 .live-game .champion { border-radius: 0; padding-top: 0; }
 .live-game .now { position: static; }
+/* Bei drei Spielen nebeneinander hätten sonst nicht alle Wurffelder Platz */
+.live-games:has(> :nth-child(3)) .now .big { font-size: 4.2rem; }
 .live-game .others li:last-child { border-bottom: 0; }
 .live-cup { display: grid; gap: 1rem; align-content: start; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 @media (min-width: 60rem) {
@@ -584,6 +586,15 @@ html:has(.watch) { font-size: clamp(16px, 1.15vw, 40px); }
 }
 
 /* Bildschirm im Vereinsheim */
+/* Reicht die Höhe nicht: links wer wirft, rechts alle Spieler, siehe fit() in viewWatch() */
+.watch.screen:not(.idle) .bar ~ main { padding-bottom: .3rem; }
+.beside .live-games { max-width: none; }
+.beside .live-game { display: grid; grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr); }
+.beside .live-game h2 { grid-column: 1 / -1; }
+.beside .now { grid-template: "name name" auto "big big" 1fr "throws throws" auto "note sum" auto "last last" auto / 1fr auto; }
+.beside .now .big { align-self: center; } .beside .now .throws { justify-self: start; }
+.beside .others { display: grid; grid-auto-rows: 1fr; }
+.watch.beside .others li { grid-template-columns: minmax(0, 1fr) auto auto; } .beside .others b { min-width: 5.5rem; } .watch.beside .others small { font-size: 1.1rem; }
 .screen { overflow-x: clip; }
 .screen.idle .bar { background: none; color: var(--soft); }
 .pause { display: grid; gap: 2rem; width: 100%; max-width: 60rem; margin: 0 auto; padding-top: 2vh; }
