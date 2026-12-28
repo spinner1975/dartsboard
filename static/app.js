@@ -886,7 +886,7 @@ async function viewGame(id) {
     const before = game.current, bustsBefore = before.turns.filter(t => t.bust).length;
     const placed = game.places.length;
     change([...g.events, e]);
-    if (game.playOn && game.places.length > placed && !game.over) toast(`${nameOf(game.places.at(-1))} ist fertig, Platz ${game.places.length}`);
+    if (game.playOn && game.places.length > placed && !game.over) toast(game.places.slice(placed).map((p, i) => `${nameOf(p)} ist fertig, Platz ${placed + i + 1}`).join('. '));
     if (typeof e === 'string' && before && game.players.get(before.id).turns.filter(t => t.bust).length > bustsBefore) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
@@ -937,7 +937,7 @@ async function viewGame(id) {
       const dead = n => sides.every(p => p.marks[n] >= 3);
       const key = (label, e, mark) => h('button', { type: 'button', 'aria-label': Board.speak(e), onclick: () => push(e) }, h('span', {}, label), mark);
       const rows = sides.map(p => {
-        const on = game.members(p.id).includes(game.cur);
+        const on = game.members(p.id).includes(game.cur), place = placeOf(game, p);
         const cells = numbers.map(n => {
           const label = n === 25 ? (on ? 'SB' : 'B') : n, mark = markSvg(p.marks[n]);
           return h('div', { class: 'tf-col' + (dead(n) ? ' dead' : '') }, on
@@ -946,7 +946,7 @@ async function viewGame(id) {
         });
         return h('div', { class: 'tf-row' + (on ? ' on' : ''), 'aria-current': on ? 'true' : null },
           h('div', { class: 'tf-name' }, h('strong', {}, sideName(game, p.id)), on && game.config.teams && h('small', {}, nameOf(game.cur) + ' wirft')),
-          h('div', { class: 'tf-pts', 'aria-label': p.points + ' Punkte' }, p.points),
+          h('div', { class: 'tf-pts', 'aria-label': place ? `Platz ${place}` : p.points + ' Punkte' }, place ? place + '.' : p.points),
           on && h('button', { type: 'button', class: 'tf-out', 'aria-label': 'Daneben', onclick: () => push('M') }, 'OUT'),
           h('div', { class: 'tf-cells' }, cells));
       });
@@ -1176,7 +1176,7 @@ async function viewGame(id) {
       h('h2', {}, solo ? 'Geschafft' : outcome(g, game.winners)),
       h('p', {}, game.shanghai ? 'Mit einem Shanghai: Einfach, Doppel und Triple in einer Aufnahme.' : game.summary(game.players.get(game.winners[0]))),
       game.playOn && h('ol', { class: 'places' }, game.ranking().map((p, i) => h('li', {}, h('b', {}, `${i + 1}.`), h('span', {}, nameOf(p.id)), h('small', {}, game.summary(p))))),
-      g.writes && game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' })) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
+      g.writes && game.canPlayOn() && button('Um die Plätze weiterspielen', () => { if (push({ t: 'on' }) && !game.over && game.places.length < 2) toast('Vorher aufhören geht oben rechts über das Spieler-Symbol'); }, 'primary wide'),
       g.status === 'done' && !g.writes && h('p', { class: 'quiet' }, user.tablet ? 'Korrigieren geht am Tablet nur in den ersten 10 Minuten nach dem Ende.' : 'Korrigieren kann jetzt nur, wer das Spiel angelegt hat, oder ein Admin.'),
       g.tournament ? tournamentNext() : g.writes && can('games') && button('Revanche', attempt(async () => {
         const config = { ...g.config, players: [...game.order.slice(1), game.order[0]] };
@@ -1240,6 +1240,8 @@ function wayOut(game) {
 }
 /** Vierstellig etwas kleiner, sonst passt 1001 ohne schmale Schrift nicht neben den Rest. */
 const bigNumber = n => (String(n).length > 3 ? h('span', { class: 'long' }, n) : n);
+/** Platz dessen, der beim Weiterspielen schon fertig ist, sonst 0. */
+const placeOf = (game, p) => (game.playOn ? game.places.indexOf(p.id) + 1 : 0);
 function drawScores(game) {
   const cur = game.current, out = [];
   const turnScore = game.turn ? game.turn.score : 0;
@@ -1263,7 +1265,7 @@ function drawScores(game) {
     const value = p => ({ x01: p.left, shanghai: p.points }[game.mode] ?? (game.mode === 'fox' ? p.fox ? `${p.pos}/20` : `−${Math.max(0, game.players.get(game.config.fox).pos - p.pos)}` : (p.pos > 20 ? 'Bull' : p.pos)));
     out.push(h('ol', { class: 'others' }, game.sides().map(p => {
       const last = game.sideTurns(p).filter(t => t !== game.turn).at(-1), on = !game.over && game.members(p.id).includes(game.cur);
-      const place = game.playOn ? game.places.indexOf(p.id) + 1 : 0;
+      const place = placeOf(game, p);
       return h('li', { class: (on ? 'cur' : '') + (game.winners.includes(p.id) ? ' won' : ''), 'aria-current': on ? 'true' : null },
         h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, place ? game.summary(p) : last ? turnText(last) : ''), h('b', { 'aria-label': place ? `Platz ${place}` : null }, place ? place + '.' : value(p)));
     })));
@@ -1284,7 +1286,7 @@ function cricketTable(game) {
   return h('div', { class: 'scroll' }, h('table', { class: 'cricket' }, h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr' }, 'Spieler')),
     game.config.numbers.map(n => h('th', { scope: 'col', class: all.every(p => p.marks[n] >= 3) ? 'dead' : '' }, n === 25 ? 'Bull' : n)), h('th', { scope: 'col' }, 'Punkte'))),
   h('tbody', {}, all.map(p => h('tr', { class: !game.over && game.members(p.id).includes(game.cur) ? 'cur' : '' }, h('th', { scope: 'row', class: game.config.teams ? 'team' : '' }, sideName(game, p.id)),
-    game.config.numbers.map(n => h('td', {}, markSvg(p.marks[n]))), h('td', { class: 'pts' }, p.points))))));
+    game.config.numbers.map(n => h('td', {}, markSvg(p.marks[n]))), h('td', { class: 'pts', 'aria-label': placeOf(game, p) ? `Platz ${placeOf(game, p)}` : null }, placeOf(game, p) ? placeOf(game, p) + '.' : p.points))))));
 }
 
 // ---------- Diagramme ----------

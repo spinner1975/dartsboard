@@ -1513,7 +1513,7 @@ def api_game_save(r):
             raise ApiError(403, "Abbrechen oder wieder öffnen darf nur, wer das Spiel angelegt hat, oder ein Admin.")
         # Nach dem Sieg um die Plätze weiterspielen darf jeder, der mitschreibt: einmal, und nur angehängt.
         old = json.loads(g["events"])
-        plays_on = (g["status"] == "done" and status != "aborted" and g["mode"] == "x01" and PLAY_ON not in old
+        plays_on = (g["status"] == "done" and status != "aborted" and g["mode"] in ("x01", "cricket") and PLAY_ON not in old
                     and events[:len(old) + 1] == old + [PLAY_ON])
         if g["status"] != "open" and not plays_on and not may_change(g, r.user):
             raise ApiError(403, "Am Tablet lässt sich ein Spiel nur in den ersten 10 Minuten nach dem Ende korrigieren." if role_of(r.user) == "tablet"

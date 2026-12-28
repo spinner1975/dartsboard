@@ -220,6 +220,12 @@ def run(env):
     age(trio)
     expect("Aber nur einmal", save(4, ["T20", {"t": "on"}, "S1", {"t": "end"}, {"t": "on"}], "open", anna), 403)
     call("DELETE", f"games/{trio}", cookie=admin)
+    for mode, config, allowed in (("cricket", {"numbers": [20, 19, 18, 17, 16, 15, 25], "random": False}, 200), ("shanghai", {"rounds": 7}, 403)):
+        trio = call("POST", "games", {"mode": mode, "config": {**config, "players": [anna_id, neu, gast]}, "writers": [uid]}, admin)[1]["id"]
+        save(1, ["T20"], "done", admin)
+        age(trio)
+        expect(f"Um die Plätze weiter bei {mode}", save(2, ["T20", {"t": "on"}], "open", anna), allowed)
+        call("DELETE", f"games/{trio}", cookie=admin)
     cup = {"name": "Pokal", "kind": "ko", "mode": "x01", "config": {"start": 501, "in": "single", "out": "double"},
            "legs": 2, "third": True, "players": [anna_id, neu, gast]}
     for label, change in (("ein Spieler", {"players": [neu]}), ("Legs", {"legs": 6}), ("Legs als Bool", {"legs": True}), ("Art", {"kind": "x"}),

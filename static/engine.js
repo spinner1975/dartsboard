@@ -5,7 +5,7 @@
  *
  * Ereignisse: "T20", "D25" (Bull), "S25", "M" (daneben), "=60" (Summe einer Aufnahme), "=40/2" (Checkout mit
  * 2 Darts), {t:"add",p}, {t:"rm",p}, {t:"order",o:[...]}, {t:"on"} (nach dem Sieg um die Plätze weiterspielen, nur
- * 301 bis 1001), {t:"end"} (dabei vorzeitig aufhören).
+ * 301 bis 1001 und Cricket), {t:"end"} (dabei vorzeitig aufhören).
  * {t:"swap"} (vor dem ersten Wurf beginnt der Nächste).
  *
  * Doppel (nur im Turnier, 301 bis 1001 und Cricket): config.teams = [[1, 2], [3, 4]]. Partner teilen sich den
@@ -81,7 +81,7 @@ const Darts = (() => {
       this.over = false;
       this.winners = [];
       this.shanghai = false;
-      this.places = []; // X01: wer fertig ist, in der Reihenfolge des Ausmachens
+      this.places = []; // X01 und Cricket: wer fertig ist, der Reihe nach
       this.playOn = false; // es geht nur noch um die Plätze, der Sieger steht fest
       for (const id of config.players) this.join(id);
       this.cur = mode === 'fox' ? config.fox : this.order[0];
@@ -226,13 +226,17 @@ const Darts = (() => {
       }
       d.hit = d.marks > 0;
       this.checkCricket();
-      return false;
+      return p.done;
     }
+    /** Fertig ist, wer alles zu und die meisten Punkte hat. Um die Plätze zählen nur noch die Übrigen: Ist einer
+        fertig, kann ein anderer, der schon alles zu hat, damit ebenfalls fertig sein. */
     checkCricket() {
-      const all = this.active();
-      const top = Math.max(...all.map(p => p.points));
-      const won = all.find(p => p.points === top && Object.values(p.marks).every(v => v >= 3));
-      if (won) this.win([won.id]);
+      while (!this.over) {
+        const all = this.unfinished(), top = Math.max(...all.map(p => p.points));
+        const won = all.find(p => p.points === top && Object.values(p.marks).every(v => v >= 3));
+        if (!won) return;
+        this.finish(won);
+      }
     }
 
     shanghaiDart(p, d, t) {
@@ -300,9 +304,9 @@ const Darts = (() => {
     }
 
     /** Können die Übrigen nach dem Sieg noch um die Plätze spielen? */
-    canPlayOn() { return this.mode === 'x01' && this.over && !this.playOn && !this.config.teams && this.unfinished().length > 1; }
+    canPlayOn() { return ['x01', 'cricket'].includes(this.mode) && this.over && !this.playOn && !this.config.teams && this.unfinished().length > 1; }
     unfinished() { return this.active().filter(p => !p.done); }
-    /** X01 ausgemacht: Der Erste gewinnt, danach geht es höchstens noch um die Plätze. */
+    /** X01 ausgemacht oder Cricket geschafft: Der Erste gewinnt, danach geht es höchstens noch um die Plätze. */
     finish(p) {
       p.done = true;
       this.places.push(p.id);
@@ -322,6 +326,7 @@ const Darts = (() => {
       if (e.t === 'on') {
         this.playOn = true;
         this.over = false;
+        if (this.mode === 'cricket') this.checkCricket();
         this.cur = this.after(this.winners[0]);
         return;
       }
@@ -341,7 +346,10 @@ const Darts = (() => {
       this.order = this.order.filter(id => id !== e.p);
       this.players.get(e.p).active = false;
       if (this.playOn) this.settle();
-      if (this.mode === 'cricket') this.checkCricket();
+      if (this.mode === 'cricket') {
+        this.checkCricket();
+        if (!this.over && this.current.done) { if (this.turn) this.finishTurn(this.current); else this.cur = this.after(this.cur); }
+      }
       if (this.mode === 'shanghai') this.checkShanghai();
     }
 

@@ -63,6 +63,38 @@ test('X01: nach dem Sieg um die Plätze weiterspielen', () => {
   assert.equal(four([on, { t: 'end' }]).over, false);
   assert.equal(four(won, { teams: [[1, 3], [2, 4]] }).canPlayOn(), false);
 });
+test('Cricket: nach dem Sieg um die Plätze weiterspielen', () => {
+  const on = { t: 'on' }, A = ['T20', 'T19', 'T18'], B = ['T17', 'T16', 'T15'], C = ['D25', 'S25'], four = ev => cricket(ev, [1, 2, 3, 4]);
+  // 1 macht alles zu, 2 fehlt nur noch das Bull, 3 und 4 haben nichts
+  const won = [...A, ...A, ...MMM, ...MMM, ...B, ...B, ...MMM, ...MMM, ...C];
+  const stop = four(won);
+  assert.deepEqual([stop.over, stop.winners, stop.places, stop.canPlayOn()], [true, [1], [1], true]);
+  assert.equal(four([...won, 'T20']).places.length, 1);
+  const go = four([...won, on]);
+  assert.deepEqual([go.over, go.cur, go.winners, go.canPlayOn()], [false, 2, [1], false]);
+  const second = four([...won, on, ...C]); // mit dem zweiten Dart fertig: 3 ist sofort dran
+  assert.deepEqual([second.over, second.places, second.cur, second.turn], [false, [1, 2], 3, null]);
+  assert.equal(four([...won, on, ...C, ...MMM, ...MMM]).cur, 3); // 1 und 2 werden übersprungen
+  const done = four([...won, on, ...C, ...A, ...MMM, ...B, ...MMM, ...C]);
+  assert.deepEqual([done.over, done.winners, done.places, done.turn], [true, [1], [1, 2, 3], null]);
+  assert.deepEqual(done.ranking().map(p => p.id), [1, 2, 3, 4]);
+  // 2 hat alles zu, aber weniger Punkte als 1: ohne den Sieger ist er sofort fertig
+  const three = ev => cricket(ev, [1, 2, 3]);
+  const rich = ['T20', 'T20', 'M', ...A, ...MMM, 'T19', 'T18', 'T17', ...B, ...MMM, 'T16', 'T15', 'M', ...C, 'M', ...MMM, ...C];
+  assert.deepEqual([three(rich).winners, three(rich).places], [[1], [1]]);
+  const both = three([...rich, on]);
+  assert.deepEqual([both.over, both.places, both.turn], [true, [1, 2], null]);
+  const plus = cricket([...rich.slice(0, 9), ...MMM, ...rich.slice(9, 18), ...MMM, ...rich.slice(18, 27), ...MMM, ...rich.slice(27), on], [1, 2, 3, 4]);
+  assert.deepEqual([plus.over, plus.places, plus.cur], [false, [1, 2], 3]);
+  // Punkte bringt eine Zahl nur, solange sie bei einem der Übrigen offen ist
+  assert.equal(four([...won, on, 'T20']).players.get(2).points, 60);
+  // Aufhören, rausnehmen, nicht zu zweit und nicht im Doppel
+  assert.equal(four([...won, on, 'M', { t: 'end' }]).over, true);
+  assert.equal(four([...won, on, { t: 'rm', p: 1 }]).order.length, 4);
+  assert.equal(four([...won, on, { t: 'rm', p: 3 }, { t: 'rm', p: 4 }]).over, true);
+  assert.equal(cricket([...A, ...MMM, ...B, ...MMM, ...C]).canPlayOn(), false);
+  assert.equal(new D.Game('cricket', { players: [1, 2, 3, 4], numbers: D.CRICKET, random: false, teams: [[1, 3], [2, 4]] }, won).canPlayOn(), false);
+});
 test('Checkout-Vorschläge stimmen für alle Reste', () => {
   const val = e => { const d = D.parse(e); return d.m * d.n; };
   const none = [];
