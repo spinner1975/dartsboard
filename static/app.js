@@ -137,13 +137,39 @@ const fullName = id => (players.find(p => p.id === id) || { name: 'Gelöschter S
 const nameOf = id => (players.find(p => p.id === id) || {}).nick || fullName(id);
 const nickText = p => p.nick && `„${p.nick}“`;
 /** Profilbild und Vereinslogo eines Spielers, soweit vorhanden. Der Name steht immer daneben, deshalb ohne Alternativtext. */
-const picture = (p, kind) => p && p[kind] && h('img', { class: kind, src: `/api/players/${p.id}/${kind}?v=${p[kind]}`, alt: '', decoding: 'sync' });
+const picture = (p, kind) => p && p[kind] && h('img', { class: kind, onload: kind === 'logo' && showsLogo, src: `/api/players/${p.id}/${kind}?v=${p[kind]}`, alt: '', decoding: 'sync' });
 const photoOf = id => picture(players.find(p => p.id === id), 'photo');
 /** Vereinslogo eines Spielers: mit dem Haken "Eigener Verein" das der Seite, sonst sein hochgeladenes. */
-const homeLogo = p => p && p.home && club && h('img', { class: 'logo', src: '/api/club-logo?v=' + club, alt: '', decoding: 'sync' });
+/** Weiße Logos mit durchsichtigem Hintergrund verschwinden auf Papier und auf heller Seite. Sie bekommen dort eine
+    farbige Fläche (Klasse "pale"). Entscheidend ist der Rand zum Durchsichtigen: Ist er überwiegend hell, gilt das Logo als weiß. */
+const palePictures = new Map();
+function backLogo(img) {
+  if (!img.naturalWidth) return;
+  if (!palePictures.has(img.src)) {
+    const n = 96, k = n / Math.max(img.naturalWidth, img.naturalHeight), w = img.naturalWidth * k, t = img.naturalHeight * k;
+    const c = h('canvas', { width: n, height: n }).getContext('2d', { willReadFrequently: true });
+    c.drawImage(img, (n - w) / 2, (n - t) / 2, w, t);
+    const px = c.getImageData(0, 0, n, n).data, alpha = (x, y) => (x < 0 || y < 0 || x >= n || y >= n ? 0 : px[(y * n + x) * 4 + 3]);
+    // Bilder ohne durchsichtige Stellen bringen ihren Hintergrund selbst mit
+    const x0 = Math.ceil((n - w) / 2), y0 = Math.ceil((n - t) / 2), x1 = Math.floor(x0 + w) - 1, y1 = Math.floor(y0 + t) - 1;
+    let clear = 0, solid = 0, pale = 0, edge = 0, paleEdge = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const a = alpha(x, y), i = (y * n + x) * 4;
+      if (a < 40) clear++;
+      if (a < 150) continue;
+      const bright = (px[i] * .299 + px[i + 1] * .587 + px[i + 2] * .114) > 205, rim = [[2, 0], [-2, 0], [0, 2], [0, -2]].some(([dx, dy]) => alpha(x + dx, y + dy) < 40);
+      solid++; if (bright) pale++;
+      if (rim) { edge++; if (bright) paleEdge++; }
+    }
+    palePictures.set(img.src, clear > solid * .05 && pale > solid * .3 && paleEdge > edge * .5);
+  }
+  img.classList.toggle('pale', palePictures.get(img.src));
+}
+const showsLogo = ev => backLogo(ev.target);
+const homeLogo = p => p && p.home && club && h('img', { class: 'logo', onload: showsLogo, src: '/api/club-logo?v=' + club, alt: '', decoding: 'sync' });
 const logoOf = id => { const p = players.find(x => x.id === id); return homeLogo(p) || picture(p, 'logo'); };
 const picturesOf = id => [photoOf(id), logoOf(id)];
-const clubLogo = () => club && h('img', { class: 'logo club', src: '/api/club-logo?v=' + club, alt: 'Vereinslogo' });
+const clubLogo = () => club && h('img', { class: 'logo club', onload: showsLogo, src: '/api/club-logo?v=' + club, alt: 'Vereinslogo' });
 const dateOf = (s, time = true) => new Date(s * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) });
 const timeOf = s => new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 /** Spieler oder Team, zu dem "id" in diesem Spiel gehört. g: Spiel vom Server oder gerechnetes Spiel. */
@@ -1953,7 +1979,7 @@ const printWlan = w => printSheet(h('div', { class: 'poster two' }, h('h1', {}, 
 async function printSheet(paper, name) {
   document.querySelectorAll('body > .poster, body > .sheet').forEach(old => old.remove()); // nicht jeder Browser meldet das Ende des Druckens
   document.body.append(paper);
-  await Promise.all([...paper.querySelectorAll('img')].map(img => img.decode().catch(() => {}))); // sonst fehlt das Logo im Druck, wenn es noch lädt
+  await Promise.all([...paper.querySelectorAll('img')].map(img => img.decode().then(() => img.matches('.logo') && backLogo(img)).catch(() => {}))); // sonst fehlt das Logo im Druck, wenn es noch lädt
   const title = 'Dartsboard';
   if (name) document.title = name; // schlägt der Browser als Dateinamen vor, wenn man als PDF speichert
   window.addEventListener('afterprint', () => { paper.remove(); document.title = title; }, { once: true });
