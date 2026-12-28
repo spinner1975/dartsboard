@@ -1144,7 +1144,7 @@ async function viewGame(id) {
     };
     const legs = p => cup.past.filter(x => x.winners.some(w => game.members(p.id).includes(w))).length;
     const head = p => h('div', { class: 'seat' + (on(p) ? ' on' : ''), 'aria-current': on(p) ? 'true' : null },
-      h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id))), h('strong', {}, p.left), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
+      h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id))), h('strong', {}, bigNumber(p.left)), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
     const out = { double: 'Doppel aus', master: 'Doppel oder Triple aus', single: 'Beliebig aus' }[game.config.out];
     // Rest nach jeder Aufnahme
     const rows = turns.map((list, i) => { let left = game.config.start; return list.map(t => ({ left: left -= t.score, t })); });
@@ -1226,6 +1226,8 @@ function wayOut(game) {
   const p = game.current, way = p.in ? Darts.checkout(p.left, game.config.out, game.dartsLeft) : null;
   return !p.in ? 'Erst ein Doppel treffen, dann zählt es' : way ? 'Ausmachen: ' + way.map(shortDart).join('  ') : '';
 }
+/** Vierstellig etwas kleiner, sonst passt 1001 ohne schmale Schrift nicht neben den Rest. */
+const bigNumber = n => (String(n).length > 3 ? h('span', { class: 'long' }, n) : n);
 function drawScores(game) {
   const cur = game.current, out = [];
   const turnScore = game.turn ? game.turn.score : 0;
@@ -1241,7 +1243,7 @@ function drawScores(game) {
         : game.mode === 'clock' ? ({ any: 'Jedes Feld zählt', jump: 'Doppel und Triple springen', double: 'Nur Doppel', triple: 'Nur Triple' })[game.config.rule]
           : `${cur.fox ? 'Fuchs' : `Jäger, ${game.players.get(game.config.fox).pos - cur.pos} Felder dahinter`}${game.config.hits > 1 ? `, Treffer ${cur.hits} von ${game.config.hits}` : ''}`;
     }
-    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name faces' }, picturesOf(cur.id), h('span', {}, nameOf(cur.id), clubOf(cur.id))), h('div', { class: 'big' }, big),
+    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name faces' }, picturesOf(cur.id), h('span', {}, nameOf(cur.id), clubOf(cur.id))), h('div', { class: 'big' }, bigNumber(big)),
       throwBoxes(game), h('div', { class: 'note' }, note), game.mode === 'x01' && h('div', { class: 'sum' }, turnScore ? `+${turnScore}` : ''), lastTurn(game)));
   }
   if (game.mode === 'cricket') out.push(cricketTable(game));

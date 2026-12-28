@@ -128,7 +128,7 @@ dialog header { display: flex; align-items: center; justify-content: space-betwe
 .top nav a[aria-current] { background: rgb(var(--shade) / .18); }
 .top :focus-visible { outline-color: var(--on-field); }
 main { max-width: 62rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr); }
-main section { display: grid; gap: .8rem; min-width: 0; }
+main section { display: grid; gap: .8rem; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 main > section:empty { display: none; }
 .narrow { max-width: 26rem; }
 @media (min-width: 44.01rem) and (max-width: 60rem) { .top { column-gap: .7rem; } .top nav { gap: .1rem; } .top nav a { padding: 0 .5rem; } .account { gap: 0; } }
@@ -151,15 +151,16 @@ main > section:empty { display: none; }
 }
 
 /* Startseite: Die Zahlen sind die Knöpfe */
-.starts { display: grid; grid-template-columns: repeat(2, 1fr); gap: .6rem; }
+.starts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
 .mode { display: grid; align-content: center; gap: .1rem; padding: .9rem 1.1rem; border-radius: .8rem; background: var(--panel); color: var(--ink); text-decoration: none; min-height: 4.6rem; }
 .mode span { color: var(--soft); font-size: .92rem; }
 .mode strong { font-size: 1.15rem; }
-.starts .mode { background: var(--field); color: var(--on-field); padding: .6rem 1.1rem; }
-.starts strong { font: 700 clamp(3.6rem, 19vw, 5.6rem)/.95 var(--num); }
+.starts .mode { background: var(--field); color: var(--on-field); padding: .6rem .5rem; justify-items: center; }
+/* 1001 muss auch passen, wenn das Handy keine schmale Schrift hat */
+.starts strong { font: 700 clamp(2.6rem, 16.5vw, 5.6rem)/.95 var(--num); }
 .mode:active { filter: brightness(.93); }
 .modes { display: grid; gap: .6rem; }
-@media (min-width: 44rem) { .starts { grid-template-columns: repeat(4, 1fr); } .starts strong { font-size: 5rem; } .modes { grid-template-columns: 1fr 1fr; } .modes.three { grid-template-columns: repeat(3, 1fr); } }
+@media (min-width: 44rem) { .starts { grid-template-columns: repeat(4, minmax(0, 1fr)); } .starts strong { font-size: clamp(3.6rem, 8vw, 5rem); } .modes { grid-template-columns: 1fr 1fr; } .modes.three { grid-template-columns: repeat(3, 1fr); } }
 .running { display: grid; gap: .5rem; }
 .running a { display: grid; grid-template-columns: 1fr auto; gap: 0 1rem; padding: .8rem 1.1rem; border: 2px solid var(--link); border-radius: .8rem; text-decoration: none; color: var(--ink); }
 .running span { color: var(--soft); grid-column: 1; }
@@ -281,6 +282,7 @@ main > section:empty { display: none; }
 .sums button:disabled { opacity: .45; }
 /* Mit drei Darts auszumachen: Rest in Grün, eine grüne Ziffer lange drücken beendet das Leg */
 .can-finish .now .big, .can-finish .seat.on strong { color: var(--go, #5dff7f); }
+.big .long, .seat .long { font-size: .75em; }
 /* Rot allein wäre auf farbigem Grund kaum zu lesen, darum mit weißem Rand */
 .no-finish .now .big, .no-finish .seat.on strong { color: #d3122a; -webkit-text-stroke: .11em #fff; paint-order: stroke fill; }
 .sums .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -606,3 +608,10 @@ html:has(.watch) { font-size: clamp(16px, 1.15vw, 40px); }
 @media (max-height: 53rem) { .rest .results li:nth-child(n+5) { display: none; } .rest .pause { gap: 1.2rem; padding-top: 0; } }
 @media (max-height: 44rem) { .rest .results li:nth-child(n+3) { display: none; } .rest .pause-head .club { width: 8rem; height: 8rem; } .rest .clock strong { font-size: clamp(4rem, 14vw, 8rem); } .rest .pause-name { font-size: clamp(2.2rem, 6vw, 3.4rem); } }
 @media (max-height: 30rem) { .rest .pause section { display: none; } }
+
+/* Sehr schmale Handys */
+@media (max-width: 21.5rem) {
+  .now .big { font-size: 3.4rem; } .now .throws span { width: 2.2rem; } .duel .seat strong { font-size: 2.9rem; }
+  .entry { grid-template-columns: minmax(0, 1fr); padding-inline: .5rem; } .entry .segments span { font-size: .9rem; }
+  .under { gap: .3rem; } .under .btn { padding-inline: .2rem; font-size: .85rem; } .pad .mod { padding: 0 .2rem; font-size: .9rem; }
+}

@@ -436,6 +436,7 @@ def run(env):
     version = call("PUT", "admin/colors", {**colors, "farbe": "#0D4A8F"}, admin)[1]["icon"]
     expect("Farbe für alle", call("GET", "state")[1]["colors"], {**colors, "farbe": "#0d4a8f"})
     expect("Farbe in Symbol und App", (b"#0d4a8f" in read("/icon.svg"), json.loads(read("/manifest.webmanifest"))["theme_color"]), (True, "#0d4a8f"))
+    expect("Farbe schon in der ausgelieferten Seite", b'name="theme-color" content="#0d4a8f"' in read("/"), True)
     expect("Symbol fehlt noch, nur Admin erfährt es", [call("GET", "state", cookie=c)[1]["icon"] for c in (admin, anna)], [version, None])
     icon = base64.b64encode(png(extra=b"Test")).decode()
     expect("Kein PNG", call("PUT", "admin/app-icon", {"version": version, "data": "PHN2Zz4="}, admin)[0], 400)

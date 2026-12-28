@@ -619,9 +619,11 @@ def api_club_logo_delete(r):
 
 
 def in_colors(path, body):
-    """Symbole und App-Beschreibung in den eingestellten Farben ausliefern."""
+    """Startseite, Symbole und App-Beschreibung in den eingestellten Farben ausliefern."""
     with database() as con:
         colors, stored = load_colors(con), load_setting(con, "app_symbol", {})
+    if path == "/":  # Android färbt seine Leisten damit, noch bevor theme.js läuft
+        return body.replace(f'name="theme-color" content="{COLORS["farbe"][1]}"'.encode(), f'name="theme-color" content="{colors["farbe"]}"'.encode())
     version = icon_version(colors)
     own = stored.get("version") == version
     if path == "/icon.svg":
@@ -2544,7 +2546,7 @@ class Handler(BaseHTTPRequestHandler):
             name, mime = FILES[url.path]
             with open(os.path.join(STATIC, name), "rb") as file:
                 body = file.read()
-            if url.path in ("/icon.svg", "/app-icon.png", "/manifest.webmanifest"):
+            if url.path in ("/", "/icon.svg", "/app-icon.png", "/manifest.webmanifest"):
                 body = in_colors(url.path, body)
             self.reply(200, body, mime, "no-cache")
         else:
