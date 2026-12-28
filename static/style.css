@@ -213,6 +213,13 @@ main > section:empty { display: none; }
 .others small { color: var(--soft); }
 .others b { font: 700 1.6rem/1 var(--num); text-align: right; }
 .others .cur { box-shadow: inset 5px 0 var(--link); }
+/* Wenig Platz: siehe showCurrent() */
+.solo .others { display: grid; } .solo .others .cur { display: none; }
+.tight .now { padding-bottom: .3rem; } .tight .now .name { font-size: 1.5rem; } .tight .now .big { font-size: 3.8rem; }
+.tight .others li { min-height: 2.1rem; padding-block: 0; }
+/* zu zweit nebeneinander, dafür ohne letzte Aufnahme */
+.pairs .others { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pairs .others li { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; font-size: 1rem; } .pairs .others b { font-size: 1.5rem; } .pairs .others small { display: none; }
+.scores.paged { scroll-snap-type: y mandatory; } .paged .others li { min-height: 0; scroll-snap-align: start; }
 .others .won { background: var(--field); color: var(--on-field); }
 .others .won small, .others .won i { color: var(--field-soft); }
 .scroll { overflow-x: auto; }
@@ -241,6 +248,8 @@ main > section:empty { display: none; }
 
 /* Scheibe */
 .board-box { position: relative; width: min(100%, 25.5rem, 52dvh); margin: 0 auto; }
+/* Kurze Handys: sonst bliebe kein Platz für die anderen Spieler */
+@media (orientation: portrait) and (max-height: 42rem) { .board-box { width: min(100%, 44dvh); } }
 /* Tablet hochkant: die Scheibe darf die Breite nutzen */
 @media (min-width: 34rem) and (min-height: 50rem) { .board-box { width: min(100%, 48rem, 60dvh); } }
 .board { display: block; width: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: crosshair; }

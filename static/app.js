@@ -1104,15 +1104,27 @@ async function viewGame(id) {
     const shown = game.turn || game.last, darts = (shown && shown.darts) || [];
     pads[shows].update(targets, darts.map((d, i) => ({ e: d.e, at: spots.get(g.events.length - darts.length + i) })), !game.turn);
   }
-  /** Bei vielen Spielern oder wenig Platz zum aktuellen scrollen. */
+  /** Spielstand an den Platz anpassen: In der Liste steht nie ein halber Name. */
   function showCurrent() {
+    scores.classList.remove('solo', 'tight', 'pairs', 'paged');
+    scores.scrollTop = 0;
     const past = scores.querySelector('.past');
     while (past && past.firstChild && past.scrollHeight > past.clientHeight) past.firstChild.remove(); // nur so viele Aufnahmen, wie Platz haben
     const row = scores.querySelector('.cur'), now = scores.querySelector('.now');
     if (!row || !now) return;
-    // Oben soll, wenn Platz ist, noch die Zeile davor stehen
-    const spare = Math.max(0, Math.min(row.offsetHeight, scores.clientHeight - now.offsetHeight - row.offsetHeight));
-    scores.scrollTop = row.offsetTop + row.offsetHeight > scores.clientHeight ? row.offsetTop - now.offsetHeight - spare : 0;
+    const rows = [...row.parentElement.children], at = rows.indexOf(row), full = () => scores.scrollHeight > scores.clientHeight;
+    rows.forEach(li => { li.style.order = ''; li.style.height = ''; });
+    if (!row.matches('.others li') || !full()) return;
+    // Der Werfer steht schon groß darüber. In der Liste bleiben die anderen, der Nächste zuerst
+    if (rows.length > 1) { scores.classList.add('solo'); rows.forEach((li, i) => { li.style.order = (i - at + rows.length) % rows.length; }); }
+    if (full()) scores.classList.add('tight');
+    if (full() && rows.length > 3 && scores.clientWidth >= 320) scores.classList.add('pairs');
+    if (!full()) return;
+    // Reicht es immer noch nicht: so viele ganze Zeilen, wie passen, der Rest rastet beim Scrollen ein
+    const head = now.getBoundingClientRect().height, room = scores.getBoundingClientRect().height - head, one = rows.find(li => li.offsetHeight).offsetHeight;
+    scores.classList.add('paged');
+    scores.style.scrollPaddingTop = head + 'px';
+    for (const li of rows) li.style.height = room / Math.max(1, Math.floor(room / one)) + 'px';
   }
   // Im Turnier zählen beim Zweier-Kopf auch die früheren Legs derselben Paarung
   let cup = null;
