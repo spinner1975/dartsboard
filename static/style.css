@@ -232,6 +232,8 @@ main > section:empty { display: none; }
 .under { display: grid; grid-auto-flow: column; grid-auto-columns: auto; gap: .5rem; }
 .under .btn { padding-inline: .4rem; white-space: nowrap; }
 .fireworks { position: fixed; z-index: 30; pointer-events: none; }
+/* Auf dem Bildschirm im Vereinsheim über die ganze Fläche, unten steht, wer geworfen hat */
+.cheer { position: fixed; z-index: 29; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding: 0 4vw 4vh; background: rgb(0 0 0 / .78); color: #fff; font: 700 clamp(1.6rem, 6vh, 5rem)/1.15 var(--num); text-align: center; overflow-wrap: anywhere; }
 .entry.finished .choice, .entry.finished .under .btn:last-child, .entry.finished .shot { display: none; }
 .finish { display: grid; gap: .7rem; text-align: center; padding: 1rem 0; }
 .finish h2 { font: 700 clamp(2.4rem, 11vw, 3.6rem)/1 var(--num); overflow-wrap: anywhere; }

@@ -274,11 +274,12 @@ def run(env):
     status, view, _ = beamer(first_wall)
     last = [g for g in view["recent"] if g["id"] == seen]
     expect("Bildschirm zeigt auch letzte Ergebnisse", (status, len(last), len(view["recent"]) <= 6, bool(view["app"])), (200, 1, True, True))
+    expect("Bildschirm kennt die Animationen", view["effects"], {"feuerwerk": True, "fruehstueck": True})
     expect("Bildschirm zeigt nur Kurznamen", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine") if w in json.dumps(view)], view["names"][str(twins[2])]), ([], "Blitz"))
     expect("Bildschirm unverändert kurz beantwortet", beamer(first_wall, version=view["version"])[1], {"same": True})
     call("POST", "admin/watch-key", {}, admin)
     expect("Links sind nicht vertauschbar", (look(first_wall)[0], beamer(link())[0]), (404, 404))
-    expect("Zuschauer-Link ohne letzte Ergebnisse", "recent" in look(link())[1], False)
+    expect("Zuschauer-Link ohne letzte Ergebnisse", [key in look(link())[1] for key in ("recent", "effects")], [False, False])
     call("DELETE", "admin/watch-key", cookie=admin)
     expect("Bildschirm unabhängig vom Zuschauer-Link", beamer(first_wall)[0], 200)
     call("POST", "admin/screen-key", {}, admin)

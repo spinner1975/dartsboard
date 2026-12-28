@@ -979,7 +979,7 @@ def api_watch(r):
                        "config": json.loads(g["config"]), "result": json.loads(g["result"])}
                       for g in con.execute(GAMES + "WHERE g.status = 'done' ORDER BY g.updated DESC LIMIT ?", (SCREEN_RESULTS,))]
             shown |= {p for g in recent for p in g["config"]["players"]} | {row["p"] for g in recent for row in g["result"].get("rows", [])}
-            extra = {"recent": recent, "app": f"{program_version()}-{club_version(con)}"}
+            extra = {"recent": recent, "effects": load_effects(con), "app": f"{program_version()}-{club_version(con)}"}
         out = {"games": games, "tournaments": cups, "names": watch_names(con, shown), **extra}
     version = hashlib.sha256(json.dumps(out).encode()).hexdigest()[:16]
     return {"same": True} if r.data.get("version") == version else {**out, "version": version}

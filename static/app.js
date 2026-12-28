@@ -890,12 +890,10 @@ async function viewGame(id) {
     if (typeof e === 'string' && before && game.players.get(before.id).turns.filter(t => t.bust).length > bustsBefore) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
-    // Eine 180 wird gefeiert, egal wie sie eingetragen wurde
-    if (effects.feuerwerk && g.mode === 'x01' && typeof e === 'string' && !game.turn && game.players.get(before.id).turns.at(-1).score === 180) stopFireworks = fireworks(slot);
-    // Auch einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück
-    if (effects.fruehstueck && g.mode === 'x01' && typeof e === 'string' && !game.turn && !game.over) {
-      const turn = game.players.get(before.id).turns.at(-1);
-      if (!turn.bust && turn.darts.map(d => d.e).sort().join() === 'S1,S20,S5') stopBreakfast = breakfast(slot, nameOf(before.id));
+    if (g.mode === 'x01' && typeof e === 'string' && !game.turn) {
+      const cheer = cheerOf(game.players.get(before.id).turns.at(-1));
+      if (!effects[cheer]) { /* nichts zu feiern oder abgeschaltet */ } else if (cheer === 'feuerwerk') stopFireworks = fireworks(slot);
+      else if (!game.over) stopBreakfast = breakfast(slot, nameOf(before.id));
     }
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
@@ -1319,11 +1317,11 @@ function overlay(slot, duration, paint) {
   requestAnimationFrame(draw);
   return () => canvas.remove();
 }
-/** Zehn Sekunden Feuerwerk für eine 180. */
-function fireworks(slot) {
+/** Feuerwerk für eine 180. */
+function fireworks(slot, duration = 10000) {
   const colors = ['#ffd23f', '#ff5a36', '#37e24a', '#3fb8ff', '#ff6fd8', '#ffffff'], sparks = [];
   let next = 0, last = 0;
-  return overlay(slot, 10000, (c, w, t, now) => {
+  return overlay(slot, duration, (c, w, t, now) => {
     const step = Math.min((now - last) / 16.7, 3);
     last = now;
     // Alte Funken verblassen, dadurch ziehen sie eine Spur
@@ -1332,7 +1330,7 @@ function fireworks(slot) {
     c.fillRect(0, 0, w, t);
     c.globalCompositeOperation = 'source-over';
     const size = Math.min(w, t);
-    if (now >= next && now < 8600) {
+    if (now >= next && now < duration - 1400) {
       next = now + 260 + Math.random() * 300;
       const x = w * (.15 + Math.random() * .7), y = t * (.12 + Math.random() * .6), color = colors[Math.random() * colors.length | 0];
       for (let i = 0; i < 70; i++) {
@@ -1354,6 +1352,48 @@ function fireworks(slot) {
     c.lineWidth = size * .025; c.lineJoin = 'round'; c.strokeStyle = '#000'; c.fillStyle = '#ffd23f';
     c.strokeText('180!', w / 2, t / 2); c.fillText('180!', w / 2, t / 2);
   });
+}
+/** Was eine fertige Aufnahme bei X01 auslöst. Einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück. */
+const cheerOf = turn => (turn.bust ? '' : turn.score === 180 ? 'feuerwerk' : turn.darts.map(d => d.e).sort().join() === 'S1,S20,S5' ? 'fruehstueck' : '');
+/** Feiert auf dem Bildschirm im Vereinsheim, was in den laufenden Spielen neu dazukommt, eins nach dem anderen.
+    Was beim ersten Laden, nach einer Unterbrechung oder in einem neu aufgetauchten Spiel schon dasteht, gilt als alt. */
+function cheerleader() {
+  const seen = new Set(), queue = [];
+  let shown = [], last = 0, now = null, timer;
+  const stop = () => { clearTimeout(timer); if (now) now.stage.remove(); document.querySelector('.fireworks')?.remove(); now = null; };
+  const next = () => {
+    stop();
+    const it = queue.shift();
+    if (!it) return;
+    const lasts = it.kind === 'feuerwerk' ? 7000 : 4200, who = [it.name, it.board].filter(Boolean).join(', ');
+    const stage = h('div', { class: 'cheer', role: 'status' }, it.kind === 'feuerwerk' && who); // das Frühstück nennt den Namen selbst
+    document.body.append(stage);
+    now = { ...it, stage };
+    if (it.kind === 'feuerwerk') fireworks(stage, lasts); else breakfast(stage, who);
+    timer = setTimeout(next, lasts);
+  };
+  return {
+    alive() { last = Date.now(); }, // der Server hat geantwortet
+    look(games, effects) {
+      const fresh = Date.now() - last < 20000, there = new Set();
+      for (const g of games.filter(x => x.mode === 'x01')) {
+        const game = new Darts.Game(g.mode, g.config, g.events);
+        for (const p of game.players.values()) p.turns.forEach((turn, i) => {
+          const kind = turn !== game.turn && cheerOf(turn), key = [g.id, p.id, i, kind].join();
+          if (!kind) return;
+          there.add(key);
+          if (seen.has(key)) return; // auch zurückgenommen und noch einmal eingetragen zählt nur einmal
+          seen.add(key);
+          if (fresh && shown.includes(g.id) && effects[kind] && !(kind === 'fruehstueck' && game.over)) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
+        });
+      }
+      shown = games.map(g => g.id);
+      const wrong = it => shown.includes(it.game) && !there.has(it.key); // war ein Tippfehler
+      for (let i = queue.length - 1; i >= 0; i--) if (wrong(queue[i])) queue.splice(i, 1);
+      if (!now || wrong(now)) next();
+    },
+    stop() { queue.length = 0; stop(); },
+  };
 }
 /** Vier Sekunden für 5, 20 und 1: Der Teller kommt, je Dart fällt etwas darauf. */
 function breakfast(slot, name) {
@@ -2256,7 +2296,7 @@ function effectSection(d) {
     } });
     return h('label', { class: 'check' }, box, h('span', {}, name, h('small', {}, about)));
   };
-  return h('section', { class: 'narrow' }, h('h2', {}, 'Animationen'), h('p', { class: 'quiet' }, 'Gilt auf allen Geräten, auch in laufenden Spielen. Gezählt wird ohne Animation genauso.'),
+  return h('section', { class: 'narrow' }, h('h2', {}, 'Animationen'), h('p', { class: 'quiet' }, 'Gilt auf allen Geräten und auf dem Bildschirm im Vereinsheim, auch in laufenden Spielen. Gezählt wird ohne Animation genauso.'),
     row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'));
 }
 const AREAS = [
@@ -2391,11 +2431,11 @@ const showIcon = () => { document.querySelector('link[rel=icon]').href = '/icon.
     der ohne Bedienung auskommen muss. Ohne Link die Startseite für angemeldete Zuschauer. */
 function viewWatch(token, screen = false) {
   let alive = true, version = '', timer, lock = null, program = '', idle = false, ticker;
-  const before = players, net = h('span', { class: 'net', role: 'status' });
+  const before = players, net = h('span', { class: 'net', role: 'status' }), cheers = screen && cheerleader();
   let main = h('main', {}, loading());
   const awake = async () => { try { if (alive && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch { /* nicht überall möglich */ } };
   const back = () => { awake(); if (document.visibilityState === 'visible') { clearTimeout(timer); load(); } };
-  leave = () => { alive = false; clearTimeout(timer); clearInterval(ticker); document.removeEventListener('visibilitychange', back); if (lock) lock.release().catch(() => {}); players = before; };
+  leave = () => { alive = false; clearTimeout(timer); clearInterval(ticker); if (cheers) cheers.stop(); document.removeEventListener('visibilitychange', back); if (lock) lock.release().catch(() => {}); players = before; };
   document.addEventListener('visibilitychange', back);
   awake();
   if (!token) { page('#', '', loading()); main = app.querySelector('main'); }
@@ -2422,7 +2462,8 @@ function viewWatch(token, screen = false) {
       net.textContent = '';
       if (data.app && program && data.app !== program) { location.reload(); return; } // neue Fassung auf dem Server
       program = data.app || program;
-      if (!data.same) { version = data.version; draw(data); }
+      if (!data.same) { version = data.version; draw(data); if (cheers) cheers.look(data.games, data.effects); }
+      if (cheers) cheers.alive();
     } catch (e) {
       if (!alive) return;
       if (e.status === 404 && screen) { // weiter probieren, am Bildschirm sitzt niemand
