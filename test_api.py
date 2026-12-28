@@ -170,7 +170,7 @@ def run(env):
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
     for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}, {"t": "swap", "p": 1}):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
-    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None})
+    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None, "effects": {"feuerwerk": True, "fruehstueck": True}})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
     expect("Laufendes Spiel steht als offen in der Statistik", [g["status"] for g in call("GET", "stats", cookie=anna)[1]["games"]], ["open"])
     expect("Spiel beenden", save(2, ["T20"], "done", {"winners": [anna_id], "rows": [{"p": anna_id, "v": "fertig"}]})[0], 200)
@@ -417,6 +417,14 @@ def run(env):
     expect("Doppel bleibt Doppel", call("GET", f"tournaments/{pairs}", cookie=anna)[1]["doubles"], True)
     call("DELETE", f"games/{game}", cookie=anna)
     call("DELETE", f"tournaments/{pairs}", cookie=anna)
+    both, only = {"feuerwerk": True, "fruehstueck": True}, {"feuerwerk": False, "fruehstueck": True}
+    expect("Animationen nur für Admins", call("PUT", "admin/effects", only, anna)[0], 403)
+    for bad in ({"feuerwerk": False}, {**both, "x": True}, {**both, "feuerwerk": 1}):
+        expect(f"Animationen geprüft {bad}", call("PUT", "admin/effects", bad, admin)[0], 400)
+    expect("Animationen ab Werk an", call("GET", "admin", cookie=admin)[1]["effects"], both)
+    call("PUT", "admin/effects", only, admin)
+    any_game = call("GET", "stats", cookie=admin)[1]["games"][0]["id"]
+    expect("Feuerwerk aus gilt im Spiel", (call("GET", f"games/{any_game}", cookie=anna)[1]["effects"], call("GET", "admin", cookie=admin)[1]["effects"]), (only, only))
     colors = call("GET", "state")[1]["colors"]
     read = lambda path: urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}").read()
     standard = read("/app-icon.png")

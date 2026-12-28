@@ -488,6 +488,26 @@ def load_colors(con):
     return {**{key: color for key, (_, color) in COLORS.items()}, **load_setting(con, "farben", {})}
 
 
+EFFECTS = ("feuerwerk", "fruehstueck")  # Animationen im Spiel, ab Werk an
+
+
+def load_effects(con):
+    return {**dict.fromkeys(EFFECTS, True), **load_setting(con, "animationen", {})}
+
+
+def valid_effects(value):
+    return isinstance(value, dict) and set(value) == set(EFFECTS) and all(isinstance(on, bool) for on in value.values())
+
+
+def api_effects_save(r):
+    if not valid_effects(r.data):
+        raise ApiError(400, "Diese Einstellung ist ungültig.")
+    with database(write=True) as con:
+        save_setting(con, "animationen", r.data)
+    audit(r, "animationen_geaendert")
+    return {"effects": r.data}
+
+
 def luminance(color):
     """Relative Helligkeit einer Farbe "#rrggbb" (WCAG)."""
     channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
@@ -1453,10 +1473,10 @@ def api_game_create(r):
 
 def api_game_get(r):
     with database() as con:
-        g = find_game(con, r)
+        g, effects = find_game(con, r), load_effects(con)
     if r.query.get("rev") == str(g["rev"]):
-        return {"rev": g["rev"], "same": True, "writes": may_change(g, r.user), "board_name": g["board_name"]}
-    return game_out(g, r.user)
+        return {"rev": g["rev"], "same": True, "writes": may_change(g, r.user), "board_name": g["board_name"], "effects": effects}
+    return {**game_out(g, r.user), "effects": effects}
 
 
 def check_result(value):
@@ -1684,10 +1704,11 @@ def api_admin(r):
         watch, until = watch_key(con) if may_watch_link(r.user) else None, watch_until(con)
         screen = screen_key(con) if r.user["admin"] else None
         venue = load_setting(con, "vereinsheim", None)
+        effects = load_effects(con) if r.user["admin"] else None
         visits = [{**{key: v[key] for key in ("id", "club", "occasion", "day", "clock", "note")}, "path": f"/#verein={v['token']}", "base": PUBLIC_URL,
                    "mine": bool(r.user["admin"]) or v["created_by"] == r.user["id"]} for v in open_visits(con)] if "visits" in rights else []
     link = {"path": f"/#anfrage={key}", "base": PUBLIC_URL} if key else None
-    return {"users": users, "invites": invites, "requests": requests, "request_link": link, "venue": venue, "visits": visits,
+    return {"effects": effects, "users": users, "invites": invites, "requests": requests, "request_link": link, "venue": venue, "visits": visits,
             "screen_link": {"path": f"/#bildschirm={screen}", "base": PUBLIC_URL} if screen else None,
             "watch_link": {"path": f"/#zuschauen={watch}", "base": PUBLIC_URL, "until": until} if watch else None}
 
@@ -2157,6 +2178,8 @@ def valid_row(table, kinds, row):
     if table == "settings" and values["key"] == "farben":
         stored = json.loads(values["value"])
         return isinstance(stored, dict) and all(key in COLORS and isinstance(c, str) and re.fullmatch("#[0-9a-f]{6}", c) for key, c in stored.items())
+    if table == "settings" and values["key"] == "animationen":
+        return valid_effects(json.loads(values["value"]))
     if table == "settings" and values["key"] in ("app_symbol", "vereinslogo"):
         return isinstance(json.loads(values["value"]), dict)
     if table == "settings" and values["key"] == "vereinsheim":
@@ -2329,6 +2352,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/admin/restore", api_restore, "admin"),
     ("POST", r"/api/admin/power", api_power, "admin"),
     ("PUT", r"/api/admin/colors", api_colors_save, "admin"),
+    ("PUT", r"/api/admin/effects", api_effects_save, "admin"),
     ("PUT", r"/api/admin/app-icon", api_icon_save, "admin"),
     ("POST", r"/api/admin/request-key", api_request_key_new, "admin"),
     ("DELETE", r"/api/admin/request-key", api_request_key_off, "admin"),

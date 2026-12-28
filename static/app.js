@@ -762,6 +762,7 @@ async function viewGame(id) {
     return;
   }
   if (location.hash !== '#spiel/' + id) return;
+  let effects = g.effects; // welche Animationen der Admin eingeschaltet hat
   const kept = store.get(pendingKey, null);
   if (kept && kept.rev === g.rev && g.writes) { g.events = kept.events; dirty = true; }
   if (g.status === 'aborted') { go('#auswertung/' + id); return; }
@@ -776,6 +777,7 @@ async function viewGame(id) {
     try {
       const rev = g.rev;
       let next = await api('GET', `games/${id}?rev=${rev}`);
+      effects = next.effects;
       if (next.same && (next.writes !== g.writes || next.board_name !== g.board_name)) next = await api('GET', 'games/' + id); // Erlaubnis geändert oder an ein Wandtablet geschickt
       if (!next.same) await meet(crewOf(next));
       if (alive && !next.same && !saving && !dirty && g.rev === rev) { g = next; spots.clear(); if (!ended()) refresh(); }
@@ -863,9 +865,9 @@ async function viewGame(id) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
     // Eine 180 wird gefeiert, egal wie sie eingetragen wurde
-    if (g.mode === 'x01' && typeof e === 'string' && !game.turn && game.players.get(before.id).turns.at(-1).score === 180) stopFireworks = fireworks(slot);
+    if (effects.feuerwerk && g.mode === 'x01' && typeof e === 'string' && !game.turn && game.players.get(before.id).turns.at(-1).score === 180) stopFireworks = fireworks(slot);
     // Auch einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück
-    if (g.mode === 'x01' && typeof e === 'string' && !game.turn && !game.over) {
+    if (effects.fruehstueck && g.mode === 'x01' && typeof e === 'string' && !game.turn && !game.over) {
       const turn = game.players.get(before.id).turns.at(-1);
       if (!turn.bust && turn.darts.map(d => d.e).sort().join() === 'S1,S20,S5') stopBreakfast = breakfast(slot, nameOf(before.id));
     }
@@ -2215,6 +2217,22 @@ const userList = (data, load) => h('div', {}, h('h2', {}, 'Zugänge'), h('ul', {
       }, 'small')))));
 const count = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 /** Bereiche der Verwaltung: Adresse, Titel, Symbol, wer darf, Stand für die Übersicht, Inhalt der Unterseite. */
+/** Schalter für die Animationen im Spiel, gelten für alle Geräte. */
+function effectSection(d) {
+  const row = (key, name, about) => {
+    const box = h('input', { type: 'checkbox', checked: d.effects[key], onchange: async () => {
+      box.disabled = true;
+      try {
+        d.effects = (await api('PUT', 'admin/effects', { ...d.effects, [key]: box.checked })).effects;
+        toast(`${name} ${box.checked ? 'eingeschaltet' : 'ausgeschaltet'}`);
+      } catch (e) { box.checked = !box.checked; toast(e.message, true); }
+      box.disabled = false;
+    } });
+    return h('label', { class: 'check' }, box, h('span', {}, name, h('small', {}, about)));
+  };
+  return h('section', { class: 'narrow' }, h('h2', {}, 'Animationen'), h('p', { class: 'quiet' }, 'Gilt auf allen Geräten, auch in laufenden Spielen. Gezählt wird ohne Animation genauso.'),
+    row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'));
+}
 const AREAS = [
   ['personen', 'Personen', 'people', () => can('invite'),
     d => [user.admin && count(d.users.filter(u => u.role !== 'tablet').length, 'Zugang', 'Zugänge'), d.invites.length ? count(d.invites.length, 'offene Einladung', 'offene Einladungen') : !user.admin && 'Einladen und Anfragen freigeben'].filter(Boolean).join(', '),
@@ -2228,10 +2246,10 @@ const AREAS = [
   ['tablets', 'Wandtablets', 'tablet', () => user.admin,
     d => { const all = d.users.filter(u => u.role === 'tablet'); return all.length ? `${all.filter(u => u.logins).length} von ${all.length} verbunden` : 'Noch keines eingerichtet'; },
     (d, load) => [tabletSection(d, load)]],
-  ['aussehen', 'Aussehen', 'drop', () => user.admin, () => 'Farben und Vereinslogo',
-    () => [h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
+  ['aussehen', 'Aussehen', 'drop', () => user.admin, () => 'Farben, Vereinslogo und Animationen',
+    d => [h('section', {}, h('h2', {}, 'Farben'), h('p', { class: 'quiet' }, 'Farben der Seite und der Dartscheibe, für alle Benutzer.'), h('div', { class: 'actions left' }, button('Farben anpassen', () => go('#farben')))),
       h('section', { class: 'narrow' }, h('h2', {}, 'Vereinslogo'), h('p', { class: 'quiet' }, 'Steht oben auf jeder Seite, im Spiel und auf der Anmeldeseite. Dort sieht es auch, wer nicht angemeldet ist.'),
-      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); }))]],
+      pictureRow('Vereinslogo', 'Am besten mit durchsichtigem Hintergrund', 'admin/club-logo', false, clubLogo, res => { ({ club } = res); document.querySelector('.top .brand').replaceWith(brand()); })), effectSection(d)]],
   ['geraet', 'Gerät und Sicherung', 'server', () => user.admin, () => 'Wird geladen …', (d, load, update) => [deviceSection(update)]],
 ];
 const titleOf = area => (typeof area[1] === 'function' ? area[1]() : area[1]);
