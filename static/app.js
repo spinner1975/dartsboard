@@ -1079,7 +1079,9 @@ async function viewGame(id) {
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
     undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order', 'swap'].includes(last.t);
-    scores.classList.toggle('can-finish', kind === 'sum' && g.writes && finishable(game)); // Rest des Werfers in Grün
+    const near = kind === 'sum' && g.writes && g.mode === 'x01' && !game.over && !game.turn && game.current.left < 180;
+    scores.classList.toggle('can-finish', near && finishable(game)); // Rest des Werfers in Grün
+    scores.classList.toggle('no-finish', near && !finishable(game)); // und in Rot, wenn drei Darts nicht reichen
     entry.classList.toggle('looks', !g.writes);
     looking.hidden = g.writes;
     looking.textContent = g.writes ? '' : onlyLooking();

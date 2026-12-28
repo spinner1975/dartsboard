@@ -281,6 +281,8 @@ main > section:empty { display: none; }
 .sums button:disabled { opacity: .45; }
 /* Mit drei Darts auszumachen: Rest in Grün, eine grüne Ziffer lange drücken beendet das Leg */
 .can-finish .now .big, .can-finish .seat.on strong { color: var(--go, #5dff7f); }
+/* Rot allein wäre auf farbigem Grund kaum zu lesen, darum mit weißem Rand */
+.no-finish .now .big, .no-finish .seat.on strong { color: #d3122a; -webkit-text-stroke: .11em #fff; paint-order: stroke fill; }
 .sums .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .sums .hold.can { background: linear-gradient(#0a4d22, #0a4d22) no-repeat 0 0 / 0 100% #14803c; border-color: #14803c; color: #fff; }
 .sums .hold.can.holding { background-size: 100% 100%; transition: background-size .6s linear; }
