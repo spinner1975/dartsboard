@@ -1016,7 +1016,11 @@ async function viewGame(id) {
 
   // --- Aufbau ---
   const scores = h('section', { class: 'scores', 'aria-label': 'Spielstand' }), entry = h('section', { class: 'entry', 'aria-label': 'Eingabe' }), slot = h('div', { class: 'slot' });
-  const undoButton = button([icon('undo'), 'Zurück'], undo), nextButton = button('Nächster', () => {
+  const undoText = h('span'), undoButton = button([icon('undo'), undoText], () => {
+    if (!game.over) { undo(); return; }
+    // Nach dem Ende drückt das leicht jemand, der nur gehen will
+    confirmDialog(undoText.textContent + '?', 'Das Spiel ist beendet. Danach läuft es weiter, bis wieder jemand gewinnt.', 'Zurücknehmen', undo);
+  }), nextButton = button('Nächster', () => {
     // Nicht geworfene oder abgeprallte Darts zählen als daneben
     const events = [...g.events];
     for (let i = game.dartsLeft; i > 0; i--) events.push('M');
@@ -1078,6 +1082,8 @@ async function viewGame(id) {
     scores.replaceChildren(...(duel ? [drawDuel()] : drawScores(game)));
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
+    const what = last && typeof last !== 'string' ? 'Schritt' : last && !Darts.isDart(last) || kind === 'sum' && !game.turn ? 'Aufnahme' : 'Wurf';
+    undoText.textContent = !game.over ? what + ' zurück' : what === 'Aufnahme' ? 'Letzte Aufnahme zurücknehmen' : `Letzten ${what} zurücknehmen`;
     undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order', 'swap'].includes(last.t);
     const near = kind === 'sum' && g.writes && g.mode === 'x01' && !game.over && !game.turn && game.current.left < 180;
     scores.classList.toggle('can-finish', near && finishable(game)); // Rest des Werfers in Grün
@@ -1183,7 +1189,8 @@ async function viewGame(id) {
         if (config.random) config.numbers = Darts.randomCricket();
         const { people } = user.tablet ? { people: [] } : await api('GET', 'writers'), kept = g.writers || [];
         await startGame({ mode: g.mode, config, writers: kept === 'players' ? kept : kept.filter(x => people.some(p => p.id === x)) }, next => go('#spiel/' + next));
-      }), game.canPlayOn() ? 'wide' : 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
+      }), game.canPlayOn() ? 'wide' : 'primary wide'),
+      !g.tournament && button('Fertig', () => go('#'), g.writes && can('games') ? 'wide' : 'primary wide'), button('Auswertung ansehen', () => go('#auswertung/' + id), 'wide'));
   }
   /** Nach einem Turnierspiel: nächstes Leg derselben Paarung oder zurück zum Plan. */
   function tournamentNext() {
