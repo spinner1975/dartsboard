@@ -400,6 +400,7 @@ RIGHTS = {
     "invite": "Du darfst noch niemanden einladen.",
     "visits": "Andere Vereine einladen darfst du nicht.",
     "watch": "Den Zuschauer-Link darfst du nicht verwalten.",
+    "correct": "Eingetragene Würfe korrigieren darfst du nicht.",
 }
 MANAGE = ("invite", "visits", "watch")  # öffnen die Verwaltung
 # Vorlage je Rolle. Sie gilt, solange für einen Zugang keine eigenen Haken gespeichert sind.
@@ -1532,6 +1533,32 @@ def api_game_save(r):
     return {"rev": g["rev"] + 1, "mine": mine, "writes": writes}
 
 
+def api_game_correct(r):
+    """Eine Aufnahme nachträglich ändern, auch in fremden und in beendeten Spielen. Gerechnet wird wie beim Eintragen im Browser."""
+    events, status = r.data.get("events"), r.data.get("status")
+    if not isinstance(events, list) or len(events) > MAX_EVENTS or not all(map(check_event, events)):
+        raise ApiError(400, "Ungültiger Wurf.")
+    result = check_result(r.data.get("result", {}))
+    with database(write=True) as con:
+        g = find_game(con, r)
+        if r.data.get("rev") != g["rev"]:
+            raise ApiError(409, "Das Spiel hat sich inzwischen geändert. Bitte die Aufnahme noch einmal öffnen.")
+        if status not in (("aborted",) if g["status"] == "aborted" else ("open", "done")):
+            raise ApiError(400, "Ungültiger Spielstand.")
+        # Die Spieler bleiben, wie sie sind. Wegfallen kann eine Änderung nur, wenn das Spiel jetzt früher endet.
+        changes = iter([e for e in json.loads(g["events"]) if isinstance(e, dict)])
+        if not all(e in changes for e in events if isinstance(e, dict)):
+            raise ApiError(400, "Beim Korrigieren bleiben die Spieler, wie sie sind.")
+        if g["tournament"] and g["status"] == "done" and (status != "done" or set(result["winners"]) != set(json.loads(g["result"]).get("winners", []))):
+            raise ApiError(409, "In einem beendeten Turnierspiel darf sich der Sieger durch die Korrektur nicht ändern.")
+        # Ein altes Spiel bleibt alt: sonst stünde es wieder als frisch beendet auf dem Bildschirm
+        updated = g["updated"] if status == g["status"] != "open" else int(time.time())
+        con.execute("UPDATE games SET events = ?, status = ?, result = ?, rev = rev + 1, updated = ? WHERE id = ?",
+                    (json.dumps(events, separators=(",", ":")), status, json.dumps(result), updated, g["id"]))
+    audit(r, "aufnahme_korrigiert", id=g["id"], stand=status)
+    return {"rev": g["rev"] + 1}
+
+
 def api_game_delete(r):
     with database(write=True) as con:
         g = find_game(con, r)
@@ -2337,6 +2364,7 @@ ROUTES = [(m, re.compile(p), f, role) for m, p, f, role in (
     ("POST", r"/api/games", api_game_create, "player"),
     ("GET", r"/api/games/([0-9]{1,15})", api_game_get, "user"),
     ("PUT", r"/api/games/([0-9]{1,15})", api_game_save, "player"),
+    ("PUT", r"/api/games/([0-9]{1,15})/correct", api_game_correct, "correct"),
     ("DELETE", r"/api/games/([0-9]{1,15})", api_game_delete, "player"),
     ("GET", r"/api/stats", api_stats, "user"),
     ("GET", r"/api/tournaments", api_tournaments, "user"),

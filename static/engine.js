@@ -374,6 +374,39 @@ const Darts = (() => {
       return { winners: this.winners, rows: this.ranking().map(p => ({ p: p.id, v: this.summary(p) })) };
     }
   }
+  /** Eine fertige Aufnahme (Spieler p, seine i-te, ab 0) durch "darts" ersetzen und das Spiel damit neu durchrechnen.
+      Alle anderen Aufnahmen bleiben bei ihrem Spieler. Was nach einem früheren Ende käme, fällt weg (dropped); wo jetzt
+      Darts fehlen, etwa weil es kein Überwerfen mehr ist, zählen sie als daneben (filled). */
+  function correct(mode, config, events, p, i, darts) {
+    const old = new Game(mode, config), parts = [];
+    let part = null;
+    for (const e of events) {
+      if (old.refuse(e)) continue;
+      if (typeof e === 'string') {
+        if (!old.turn) parts.push(part = { p: old.current.id, i: old.current.turns.length, list: [] });
+        part.list.push(e);
+      } else if (old.turn) part.list.push(e); else parts.push({ change: e });
+      old.apply(e);
+      if (part) part.ended = !old.turn;
+    }
+    const game = new Game(mode, config), out = [];
+    let dropped = 0, filled = 0;
+    const put = e => { if (!game.refuse(e)) { game.apply(e); out.push(e); } };
+    for (const x of parts) {
+      if (x.change) { put(x.change); continue; }
+      if (game.over || game.current.id !== x.p) { dropped++; continue; }
+      const mine = x.p === p && x.i === i;
+      let ended = false;
+      for (const e of mine ? darts : x.list) {
+        if (typeof e !== 'string') { put(e); ended = ended || !game.turn; } else if (!ended) { put(e); ended = !game.turn; }
+      }
+      if (x.ended && game.turn) {
+        if (!mine) filled++;
+        while (game.turn) put('M');
+      }
+    }
+    return { game, events: out, dropped, filled };
+  }
   /** Geworfene Darts einer Aufnahme; überworfen zählt wie im Turnier als drei. */
   const used = t => (t.sum !== undefined ? t.used : t.bust ? 3 : t.darts.length);
 
@@ -383,7 +416,7 @@ const Darts = (() => {
     return [...out.sort((a, b) => b - a), 25];
   };
 
-  return { WHEEL, FOX_START, Game, parse, isDart, checkout, canFinish, possibleTotal, used, randomCricket,
+  return { WHEEL, FOX_START, Game, correct, parse, isDart, checkout, canFinish, possibleTotal, used, randomCricket,
     CRICKET: [20, 19, 18, 17, 16, 15, 25] };
 })();
 if (typeof module !== 'undefined') module.exports = Darts;

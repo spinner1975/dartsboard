@@ -34,13 +34,13 @@ const Theme = (() => {
     }
     if (ground || own('farbe')) {
       const on = textOn(c.farbe);
-      Object.assign(out, { field: c.farbe, 'on-field': on, shade: rgb(on).join(' '), 'field-soft': readable(mix(on, c.farbe, 0.25), on, [c.farbe]), link: readable(c.farbe, ink, [bg, panel]) });
+      Object.assign(out, { go: ['#5dff7f', '#0a5c1f'].sort((a, b) => contrast(b, c.farbe) - contrast(a, c.farbe))[0], field: c.farbe, 'on-field': on, shade: rgb(on).join(' '), 'field-soft': readable(mix(on, c.farbe, 0.25), on, [c.farbe]), link: readable(c.farbe, ink, [bg, panel]) });
     }
     if (own('farbe_rot')) out['board-red'] = c.farbe_rot;
     if (own('farbe_gruen')) out['board-green'] = c.farbe_gruen;
     return out;
   }
-  const NAMES = ['ground', 'panel', 'ink', 'soft', 'line', 'key', 'key-down', 'red', 'field', 'on-field', 'shade', 'field-soft', 'link', 'board-red', 'board-green'];
+  const NAMES = ['ground', 'panel', 'ink', 'soft', 'line', 'key', 'key-down', 'red', 'field', 'on-field', 'go', 'shade', 'field-soft', 'link', 'board-red', 'board-green'];
   /** Auf ein Element anwenden: die ganze Seite oder eine Vorschau. */
   function paint(el, colors, dark) {
     const values = tones(colors, dark);

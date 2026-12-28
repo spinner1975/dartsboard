@@ -172,3 +172,28 @@ test('Startspieler tauschen nur vor dem ersten Wurf', () => {
   assert.ok(new D.Game('x01', { players: [1], start: 301, in: 'single', out: 'double' }).refuse({ t: 'swap' }));
   assert.ok(new D.Game('fox', { players: [1, 2], fox: 1, lead: 2, hits: 1 }).refuse({ t: 'swap' }));
 });
+test('Aufnahme korrigieren rechnet das Spiel neu', () => {
+  const c = { players: [1, 2], start: 301, in: 'single', out: 'double' }, fix = (events, p, i, darts) => D.correct('x01', c, events, p, i, darts);
+  let r = fix(['=60', '=45', 'T20', 'T20', 'T20', '=100'], 1, 0, ['=100']);
+  assert.deepEqual(r.events, ['=100', '=45', 'T20', 'T20', 'T20', '=100']);
+  assert.equal(r.game.players.get(1).left, 21); assert.deepEqual([r.dropped, r.filled], [0, 0]);
+  r = fix(['=60', '=45', 'S20'], 2, 0, ['T20', 'S5']); // zwei Darts: der dritte zählt als daneben, die laufende Aufnahme bleibt offen
+  assert.deepEqual(r.events, ['=60', 'T20', 'S5', 'M', 'S20']); assert.equal(r.game.turn.p, 1);
+  // Sieg fällt weg, wenn der Rest nicht mehr passt
+  const won = ['=180', '=60', '=81', '=60', '=40/1'];
+  assert.deepEqual(new D.Game('x01', c, won).winners, [1]);
+  r = fix(won, 1, 1, ['=80']);
+  assert.equal(r.game.over, false); assert.equal(r.game.players.get(1).left, 41);
+  // Früheres Ende: was danach kommt, fällt weg
+  r = fix(['=180', '=60', '=1', '=60', '=60', '=60'], 1, 1, ['T20', 'S11', 'D25']);
+  assert.deepEqual([r.game.winners, r.dropped], [[1], 3]);
+  // Kein Überwerfen mehr: fehlende Darts zählen als daneben, die Reihenfolge der Spieler bleibt
+  r = fix(['=180', '=0', '=101', '=0', 'T20', '=60'], 1, 1, ['=1']);
+  assert.deepEqual(r.events, ['=180', '=0', '=1', '=0', 'T20', 'M', 'M', '=60']);
+  assert.deepEqual([r.filled, r.game.players.get(2).left], [1, 241]);
+  r = D.correct('x01', c, ['=60', { t: 'add', p: 3 }, '=45', '=20'], 1, 0, ['=50']);
+  assert.deepEqual(r.events, ['=50', { t: 'add', p: 3 }, '=45', '=20']); assert.equal(r.game.players.get(3).left, 281);
+  const k = { numbers: [20, 19, 18, 17, 16, 15, 25], random: false, players: [1, 2] };
+  r = D.correct('cricket', k, ['T20', 'M', 'M', 'T19', 'M', 'M'], 1, 0, ['T20', 'S20', 'M']);
+  assert.equal(r.game.players.get(1).points, 20); assert.equal(r.game.players.get(2).marks[19], 3);
+});

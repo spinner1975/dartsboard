@@ -279,9 +279,15 @@ main > section:empty { display: none; }
 .sums .quick button { background: var(--h1); color: var(--ink); }
 .sums .rest-key { font: 600 1rem/1.1 "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif; padding: 0 .8rem; min-height: 2.75rem; }
 .sums button:disabled { opacity: .45; }
+/* Mit drei Darts auszumachen: Rest in Grün, 1 bis 3 lange drücken beendet das Leg */
+.can-finish .now .big, .can-finish .seat.on strong { color: var(--go, #5dff7f); }
+.sums .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.sums.can-finish .hold { background: linear-gradient(#0a4d22, #0a4d22) no-repeat 0 0 / 0 100% #14803c; border-color: #14803c; color: #fff; }
+.sums.can-finish .hold.holding { background-size: 100% 100%; transition: background-size .6s linear; }
 .sums .ok { background: var(--field); border-color: var(--field); color: var(--on-field); font-size: 1.2rem; }
 .sum-line { display: flex; justify-content: space-between; align-items: center; gap: .6rem; min-height: 3rem; font-weight: 600; }
 .sum-line output { font: 700 3rem/1 var(--num); }
+.sum-line output small { display: block; font-size: .85rem; }
 .sum-line output.prompt { font: 600 1.05rem/1.25 "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif; color: var(--soft); }
 
 /* Zwei Spieler nebeneinander, bei der Eingabe als Summe */
@@ -378,6 +384,9 @@ main > section:empty { display: none; }
 .data { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .data th, .data td { text-align: right; padding: .5rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 .data td { white-space: nowrap; }
+.fix { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline dotted; text-underline-offset: .25em; }
+.data .fix { min-height: 2.75rem; margin: -.5rem 0; padding: .5rem 0; } .past .fix { min-width: 3.5rem; }
+.fix-dart { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
 .data th:first-child { text-align: left; padding-left: 0; } .data tbody th { font-weight: 600; }
 .data thead th { font-size: .88rem; color: var(--soft); font-weight: 600; vertical-align: bottom; }
 .data small { color: var(--soft); }

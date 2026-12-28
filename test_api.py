@@ -576,8 +576,20 @@ def run(env):
     give = lambda rights, who=admin, role="user": call("PUT", f"admin/users/{rita_id}", {"role": role, "rights": rights}, who)[0]
     expect("Haken geprüft, nur durch Admin", (give(["quatsch"]), give("games"), give([1]), give(["games"], rita)), (400, 400, 400, 403))
     expect("Spiele anlegen ohne Haken gesperrt", (give([]), call("POST", "games", solo, rita)[0], call("GET", "games", cookie=rita)[0], call("GET", "admin", cookie=rita)[0]), (200, 403, 200, 403))
-    expect("Zuschauer und Admin haben keine eigenen Haken", (give(["games"], role="viewer"), me(rita)["rights"], give([], role="admin"), len(me(rita)["rights"])), (200, [], 200, 7))
+    expect("Zuschauer und Admin haben keine eigenen Haken", (give(["games"], role="viewer"), me(rita)["rights"], give([], role="admin"), len(me(rita)["rights"])), (200, [], 200, 8))
     expect("Ohne Angabe gilt die Vorlage der Rolle", (give(None), me(rita)["rights"]), (200, ["games", "tournaments", "players", "tablet"]))
+    # Aufnahme korrigieren: mit dem Haken auch in fremden, alten Spielen
+    old_id = call("POST", "games", {"mode": "x01", "config": {**solo["config"], "players": [rita_player]}}, admin)[1]["id"]
+    ended = {"winners": [rita_player], "rows": []}
+    call("PUT", f"games/{old_id}", {"rev": 1, "events": ["=180", "=81", "=40/1"], "status": "done", "result": ended}, admin)
+    sql("UPDATE games SET updated = 1000 WHERE id = ?", old_id)
+    fixed = lambda who=None, **more: call("PUT", f"games/{old_id}/correct", {"rev": 2, "events": ["=180", "=81", "=40/2"], "status": "done", "result": ended, **more}, who or rita)
+    expect("Korrigieren ohne Haken gesperrt", (fixed()[0], call("PUT", f"games/{old_id}/correct", {})[0]), (403, 401))
+    give(["correct"])
+    expect("Korrektur geprüft", [fixed(**bad)[0] for bad in ({"rev": 1}, {"status": "aborted"}, {"events": ["=999"]}, {"events": [{"t": "add", "p": 1}, "=60"]}, {"result": 5})], [409, 400, 400, 400, 400])
+    expect("Mit Haken fremdes altes Spiel korrigiert", (fixed()[0], call("GET", f"games/{old_id}", cookie=rita)[1]["events"], sql("SELECT updated FROM games WHERE id = ?", old_id)[0][0]), (200, ["=180", "=81", "=40/2"], 1000))
+    expect("Korrektur öffnet das Spiel wieder", (fixed(admin, rev=3, events=["=180", "=80"], status="open", result={})[0], call("GET", f"games/{old_id}", cookie=rita)[1]["status"]), (200, "open"))
+    call("DELETE", f"games/{old_id}", cookie=admin)
     give(["games", "invite"])
     expect("Einladende vergeben keine Haken", (call("POST", "admin/invites", {"name": "Q", "rights": ["watch"]}, rita)[0], call("POST", "admin/invites", {"name": "Haken-Q"}, rita)[0]), (403, 200))
     give(["games"])

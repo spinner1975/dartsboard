@@ -968,6 +968,13 @@ async function viewGame(id) {
       const el = dialog('Ausgemacht', h('p', {}, 'Mit wie vielen Darts?'), h('div', { class: 'actions' }, [1, 2, 3].filter(n => Darts.canFinish(s, game.config.out, n))
         .map(n => button(String(n), () => { el.close(); done(`=${s}/${n}`); }, 'primary'))));
     };
+    /** 1, 2 oder 3 lange gedrückt: mit so vielen Darts ausgemacht, ohne Eintippen und Nachfrage. */
+    const finish = n => {
+      const p = game.current;
+      if (!finishable(game) || Date.now() - busy < 400) return;
+      if (!Darts.canFinish(p.left, game.config.out, n)) { toast(`${p.left} geht nicht mit ${n === 1 ? 'einem Dart' : n + ' Darts'}.`, true); return; }
+      if (push(`=${p.left}/${n}`)) { busy = Date.now(); value = ''; draw(); }
+    };
     const ok = () => { if (value) enter(+value); else toast('Erst die Punkte der Aufnahme eintippen.', true); };
     const rest = () => {
       const left = +value, scored = game.current.left - left;
@@ -976,15 +983,31 @@ async function viewGame(id) {
       else enter(scored);
     };
     const key = (text, fn, props) => h('button', { type: 'button', onclick: fn, ...props }, text);
+    const digit = d => {
+      if (d > 3) return key(d, () => type(d));
+      let timer, held = false;
+      const off = () => { clearTimeout(timer); b.classList.remove('holding'); };
+      const b = key(d, () => { if (!held) type(d); held = false; }, { class: 'hold', onpointerdown: ev => {
+        off();
+        held = false;
+        if (ev.button || b.disabled || !finishable(game)) return;
+        b.classList.add('holding');
+        timer = setTimeout(() => { off(); held = true; finish(d); }, 600);
+      }, onpointerup: off, onpointerleave: off, onpointercancel: off, oncontextmenu: ev => ev.preventDefault() });
+      return b;
+    };
     const restKey = key('Rest eintragen', rest, { class: 'rest-key', title: 'Die Zahl ist das, was nach der Aufnahme übrig bleibt' });
     const el = h('div', { class: 'pad sums' }, h('div', { class: 'sum-line' }, out, restKey), h('div', { class: 'sum-keys' },
       h('div', { class: 'keys quick', role: 'group', 'aria-label': 'Häufige Aufnahmen' }, [26, 81, 95, 41, 85, 120, 45, 100, 133, 60, 140, 180].map(n => key(n, () => enter(n), { 'aria-label': n + ' eintragen' }))),
-      h('div', { class: 'keys', role: 'group', 'aria-label': 'Ziffern' }, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => key(d, () => type(d))),
+      h('div', { class: 'keys', role: 'group', 'aria-label': 'Ziffern' }, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(digit),
         key(icon('back1'), () => { value = value.slice(0, -1); draw(); }, { 'aria-label': 'Letzte Ziffer löschen' }), key(0, () => type(0)), key(icon('check'), ok, { class: 'ok', 'aria-label': 'Eintragen' }))));
     function draw() {
       const p = game && game.current;
       out.classList.toggle('prompt', !value);
       out.textContent = value || (!p ? '' : game.turn ? 'Diese Aufnahme hat mit einzelnen Würfen begonnen. Bitte auf der Scheibe oder im Zahlenfeld zu Ende eintragen.' : wayOut(game) || `${nameOf(p.id)} wirft, Punkte eintippen`);
+      const can = !!game && finishable(game);
+      el.classList.toggle('can-finish', can);
+      if (can && !value) out.append(h('small', {}, 'Geschafft? 1, 2 oder 3 Darts: Zahl gedrückt halten'));
       for (const b of el.querySelectorAll('button')) b.disabled = !!(game && game.turn);
       if (!value) restKey.disabled = true;
     }
@@ -1021,12 +1044,12 @@ async function viewGame(id) {
   function manage() {
     if (!g.tournament && !g.mine) {
       const el = dialog('Dieses Spiel', h('p', {}, g.writes ? 'Du darfst hier eintragen. Spieler ändern, abbrechen und löschen kann nur, wer das Spiel angelegt hat, oder ein Admin.' : onlyLooking()),
-        h('div', { class: 'actions' }, g.writes && game.playOn && !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }), button('Fertig', () => el.close(), 'primary')), g.writes && !game.over && sendButton(g.id, () => el.close()));
+        h('div', { class: 'actions' }, g.writes && game.playOn && !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }), button('Fertig', () => el.close(), 'primary')), fixLink(), g.writes && !game.over && sendButton(g.id, () => el.close()));
       return;
     }
     if (g.tournament) {
       const el = dialog('Turnierspiel', h('p', {}, 'In einem Turnierspiel bleiben die Spieler fest. Wer nicht mehr antritt, verliert im Turnierplan kampflos.'), !g.writes && !game.over && h('p', {}, onlyLooking()),
-        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')), g.writes && !game.over && sendButton(g.id, () => el.close()));
+        h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Zum Turnier', () => go('#turnier/' + g.tournament), 'primary')), fixLink(), g.writes && !game.over && sendButton(g.id, () => el.close()));
       return;
     }
     const crew = lineup(() => game.order, {
@@ -1035,7 +1058,7 @@ async function viewGame(id) {
     }, p => (game.places.includes(p) ? `fertig, Platz ${game.places.indexOf(p) + 1}` : p === game.cur && !game.over ? 'wirft gerade' : ''));
     const writers = !user.tablet && !game.over && writersPicker(g.writers, g.owner, attempt(async v => { g.writers = (await api('PUT', `games/${id}/writers`, { writers: v })).writers; }));
     const el = dialog('Spieler im Spiel', crew.el, h('p', { class: 'quiet' }, 'Wer rausgenommen wird, behält seine Würfe in der Statistik. Kommt er zurück, macht er mit seinem alten Stand weiter.'), writers && writers.el,
-      h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')), !game.over && sendButton(g.id, () => el.close()));
+      h('div', { class: 'actions' }, g.deletable && button('Spiel löschen', () => { el.close(); askDelete(g); }, 'danger'), game.playOn ? !game.over && button('Spiel jetzt beenden', () => { el.close(); push({ t: 'end' }); }) : g.mine && !game.over && button('Spiel abbrechen', () => { el.close(); askAbort(); }, 'danger'), button('Fertig', () => el.close(), 'primary')), fixLink(), !game.over && sendButton(g.id, () => el.close()));
   }
 
   function askAbort() {
@@ -1057,6 +1080,7 @@ async function viewGame(id) {
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
     undoButton.disabled = !g.events.length || !g.writes || !g.mine && ['add', 'rm', 'order', 'swap'].includes(last.t);
+    scores.classList.toggle('can-finish', kind === 'sum' && g.writes && finishable(game)); // Rest des Werfers in Grün
     entry.classList.toggle('looks', !g.writes);
     looking.hidden = g.writes;
     looking.textContent = g.writes ? '' : onlyLooking();
@@ -1097,6 +1121,12 @@ async function viewGame(id) {
     cup = { legs: t.legs, past: legs.map(x => new Darts.Game(x.mode, x.config, x.events)) };
     if (alive && !game.over) refresh();
   }
+  const fixTurn = t => correctDialog(g, { p: t.p, nr: game.players.get(t.p).turns.indexOf(t) }, async res => {
+    if (!alive || !g.events.length) return;
+    spots.clear();
+    change(res.events);
+  });
+  const fixLink = () => can('correct') && g.events.length > 0 && button('Würfe korrigieren', () => go('#auswertung/' + id), 'wide');
   /** Spielstand für zwei: beide Seiten groß, darunter ihre Werte und die letzten Aufnahmen. */
   function drawDuel() {
     // Die Plätze bleiben fest, auch wenn der andere beginnt
@@ -1116,10 +1146,11 @@ async function viewGame(id) {
       h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id))), h('strong', {}, p.left), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
     const out = { double: 'Doppel aus', master: 'Doppel oder Triple aus', single: 'Beliebig aus' }[game.config.out];
     // Rest nach jeder Aufnahme
-    const rows = turns.map((list, i) => { let left = game.config.start; return list.map(t => ({ left: left -= t.score, text: t.bust ? 'über' : t.score })); });
+    const rows = turns.map((list, i) => { let left = game.config.start; return list.map(t => ({ left: left -= t.score, t })); });
+    const said = r => r && (can('correct') && r.t !== game.turn ? h('button', { type: 'button', class: 'fix', 'aria-label': `${nameOf(r.t.p)}, ${turnText(r.t)}, korrigieren`, onclick: () => fixTurn(r.t) }, r.t.bust ? 'über' : r.t.score) : r.t.bust ? 'über' : r.t.score);
     const past = Array.from({ length: Math.max(...turns.map(t => t.length)) }, (_, i) => i).slice(-10).map(i => {
       const [a, b] = rows.map(r => r[i]);
-      return h('li', {}, h('span', {}, a && a.text), h('b', {}, a && a.left), h('i', {}, (i + 1) * 3), h('b', {}, b && b.left), h('span', {}, b && b.text));
+      return h('li', {}, h('span', {}, said(a)), h('b', {}, a && a.left), h('i', {}, (i + 1) * 3), h('b', {}, b && b.left), h('span', {}, said(b)));
     });
     return h('div', { class: 'duel' }, h('div', { class: 'duel-in' }, h('div', { class: 'heads', 'aria-live': 'polite' }, head(sides[0]),
       h('div', { class: 'mid' }, cup ? [h('span', {}, 'Legs'), h('b', {}, `${legs(sides[0])} : ${legs(sides[1])}`)] : h('span', {}, out)), head(sides[1])),
@@ -1187,6 +1218,8 @@ function lastTurn(game) {
   return h('div', { class: 'last' }, h('span', {}, `Zuletzt ${nameOf(t.p)}`), h('b', {}, turnText(t) + (counts ? ` = ${t.score}` : '')));
 }
 
+/** Kann der Werfer mit dieser Aufnahme ausmachen? */
+const finishable = game => game.mode === 'x01' && !game.over && !game.turn && game.current.in && Darts.canFinish(game.current.left, game.config.out, 3);
 /** Was es zum Ausmachen oder Anfangen zu wissen gibt, sonst "". */
 function wayOut(game) {
   const p = game.current, way = p.in ? Darts.checkout(p.left, game.config.out, game.dartsLeft) : null;
@@ -1382,6 +1415,7 @@ function cheerleader() {
           const kind = turn !== game.turn && cheerOf(turn), key = [g.id, p.id, i, kind].join();
           if (!kind) return;
           there.add(key);
+          if (i < p.turns.length - 2) seen.add(key); // nachträglich korrigiert, das ist längst vorbei
           if (seen.has(key)) return; // auch zurückgenommen und noch einmal eingetragen zählt nur einmal
           seen.add(key);
           if (fresh && shown.includes(g.id) && effects[kind] && !(kind === 'fruehstueck' && game.over)) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
@@ -1448,6 +1482,70 @@ function breakfast(slot, name) {
   });
 }
 
+// ---------- Aufnahme korrigieren ----------
+
+/** Aufnahme "turn" ändern. Zeigt vorher, was sich dadurch am Spiel ändert. save(neuer Stand) speichert. */
+function correctDialog(g, turn, save) {
+  const list = new Darts.Game(g.mode, g.config, g.events).players.get(turn.p).turns, nr = turn.nr, old = list[nr], x01 = g.mode === 'x01';
+  const before = new Darts.Game(g.mode, g.config, g.events), same = (a, b) => [...a].sort().join() === [...b].sort().join();
+  let how = old.sum !== undefined ? 'sum' : 'darts', sum = old.sum === undefined ? '' : String(old.sum), count = old.out ? old.used : 0, next = null;
+  const darts = [0, 1, 2].map(i => { const d = old.darts[i]; return d ? { ring: d.e === 'M' ? 'M' : d.e[0], n: d.e === 'M' ? 20 : +d.e.slice(1) } : { ring: how === 'sum' ? 'S' : '', n: 20 }; });
+  const box = h('div', { class: 'stack' }), info = h('div', { class: 'quiet', role: 'status' });
+  const ok = button('Korrektur speichern', attempt(async () => { ok.disabled = true; try { await save(next); el.close(); toast('Aufnahme korrigiert'); } finally { ok.disabled = false; } }), 'primary');
+  const wanted = () => {
+    if (how === 'darts') {
+      const used = darts.filter(d => d.ring);
+      if (!used.length) return 'Bitte mindestens einen Dart angeben.';
+      if (used.some(d => d.ring === 'T' && d.n === 25)) return 'Bull gibt es nur einfach oder doppelt.';
+      return used.map(d => (d.ring === 'M' ? 'M' : d.ring + d.n));
+    }
+    if (!/^\d{1,3}$/.test(sum) || !Darts.possibleTotal(+sum)) return 'Bitte eine Summe eingeben, die mit drei Darts möglich ist.';
+    return ['=' + +sum + (+sum === old.start && count ? '/' + count : '')];
+  };
+  const check = () => {
+    const list = wanted();
+    next = null;
+    ok.disabled = true;
+    if (!Array.isArray(list)) { info.replaceChildren(h('p', {}, list)); return; }
+    const res = Darts.correct(g.mode, g.config, g.events, turn.p, nr, list), now = res.game, t = now.players.get(turn.p).turns[nr];
+    const names = ids => sideName(now, ids[0]);
+    const lines = [`Vorher ${turnText(old)}, danach ${turnText(t)}.`];
+    if (res.events.join() === g.events.join() && res.events.length === g.events.length) lines[0] = 'Noch nichts geändert.'; else next = res;
+    if (next) {
+      if (x01) lines.push(`Rest danach ${old.start - t.score}.`);
+      if (now.over && now.winners.length && !(before.over && same(now.winners, before.winners))) lines.push(`Damit gewinnt ${names(now.winners)}.`);
+      else if (before.over && !now.over) lines.push('Das Spiel ist dann nicht mehr entschieden und steht wieder unter den laufenden.');
+      else if (before.over) lines.push('Der Sieger bleibt gleich.');
+      if (res.dropped) lines.push(`${res.dropped === 1 ? 'Eine spätere Aufnahme fällt' : res.dropped + ' spätere Aufnahmen fallen'} weg, weil sie nicht mehr zum Spiel passen.`);
+      if (res.filled) lines.push(`Bei ${res.filled === 1 ? 'einer späteren Aufnahme' : res.filled + ' späteren Aufnahmen'} zählen fehlende Darts als daneben.`);
+      if (g.tournament && g.status === 'done' && !(now.over && same(now.winners, before.winners))) { next = null; lines.push('In einem beendeten Turnierspiel darf sich der Sieger nicht ändern.'); }
+    }
+    ok.disabled = !next;
+    info.replaceChildren(...lines.map(x => h('p', {}, x)));
+  };
+  const finishes = () => how === 'sum' && x01 && +sum === old.start && Darts.canFinish(old.start, g.config.out, 3);
+  const draw = () => {
+    const with_ = h('div'), howMany = () => {
+      const can = finishes() ? [1, 2, 3].filter(n => Darts.canFinish(old.start, g.config.out, n)) : [];
+      if (can.length && !can.includes(count)) count = can.at(-1);
+      with_.replaceChildren(...(can.length ? [select('Ausgemacht mit', can.map(n => [n, n === 1 ? '1 Dart' : n + ' Darts']), count, v => { count = +v; check(); })] : []));
+    };
+    const input = h('input', { name: 'sum', type: 'text', inputmode: 'numeric', maxlength: 3, value: sum, autocomplete: 'off', oninput: () => { sum = input.value.trim(); howMany(); check(); } });
+    box.replaceChildren(...(how === 'sum' ? [h('label', { class: 'field' }, h('span', {}, 'Punkte der Aufnahme'), input), with_]
+      : darts.map((d, i) => {
+        const field = select('Feld', [...Array.from({ length: 20 }, (_, k) => [20 - k, 20 - k]), [25, 'Bull (25)']], d.n, v => { d.n = +v; check(); });
+        const hide = () => { field.hidden = !d.ring || d.ring === 'M'; };
+        hide();
+        return h('div', { class: 'fix-dart' }, select(`${i + 1}. Dart`, [['S', 'Einfach'], ['D', 'Doppel'], ['T', 'Triple'], ['M', 'Daneben'], ['', 'Nicht geworfen']], d.ring, v => { d.ring = v; hide(); check(); }), field);
+      })));
+    howMany();
+    check();
+  };
+  const el = dialog(`${nameOf(turn.p)}, Aufnahme ${nr + 1}`, h('div', { class: 'stack' }, x01 && choice('Eingabe', [['darts', 'Einzelne Darts'], ['sum', 'Summe']], how, v => { how = v; draw(); }), box, info,
+    h('div', { class: 'actions' }, button('Abbrechen', () => el.close()), ok)));
+  draw();
+}
+
 // ---------- Auswertung eines Spiels ----------
 
 async function viewReport(id) {
@@ -1474,6 +1572,12 @@ async function viewReport(id) {
   const rows = all.length ? Stats.facts(g.mode, own(all[0])).map((r, i) => r[0]).filter(k => !k.startsWith('Schnellste')) : [];
   const keyTable = () => table(['', ...all.map(p => nameOf(p.id))], rows.map(k => [k, ...all.map(p => (Stats.facts(g.mode, own(p)).find(r => r[0] === k) || ['', '–'])[1])]));
   const courseTitle = g.mode === 'x01' ? 'Rest nach jeder Aufnahme' : 'Punkte nach jeder Aufnahme', xText = v => (v ? `Aufnahme ${v}` : 'Start');
+  const correct = (p, nr) => correctDialog(g, { p, nr }, async res => {
+    await api('PUT', `games/${id}/correct`, { rev: g.rev, events: res.events, status: g.status === 'aborted' ? 'aborted' : res.game.over ? 'done' : 'open', result: res.game.result() });
+    const top = window.scrollY;
+    await viewReport(id);
+    window.scrollTo(0, top);
+  });
   const printReport = () => printSheet(sheet('Spielbericht', head, `${gameTitle(g)} vom ${dateOf(g.started)}`,
     h('ol', { class: 'result' }, ranked.map((p, i) => h('li', {}, h('span', {}, p.active && ranked.length > 1 && !(game.winners.length > 1 && game.winners.includes(p.id)) && `${i + 1}. `, sideName(g, p.id), !p.active && ' (rausgenommen)'), h('b', {}, game.summary(p))))),
     lines.length > 0 && most > 0 && h('section', {}, h('h2', {}, courseTitle), lineChart(lines, { xText, label: 'Spielverlauf', print: 680 })),
@@ -1492,8 +1596,8 @@ async function viewReport(id) {
       lineChart(lines, { xText, label: 'Spielverlauf, die Zahlen stehen unten in der Tabelle' })),
     all.length > 0 && h('section', {}, h('h2', {}, 'Kennzahlen'), keyTable()),
     all.length > 0 && h('section', {}, h('div', { class: 'row' }, h('h2', {}, 'Trefferbild'), all.length > 1 && select('Spieler', all.map(p => [p.id, nameOf(p.id)]), all[0].id, showHits)), heatBox),
-    all.length > 0 && h('section', {}, h('h2', {}, 'Alle Aufnahmen'), table(['Aufnahme', ...all.map(p => nameOf(p.id))],
-      Array.from({ length: most }, (_, i) => [i + 1, ...all.map(p => { const t = p.turns[i]; return t ? h('span', {}, turnText(t), (g.mode === 'x01' && t.sum === undefined || g.mode === 'cricket' || g.mode === 'shanghai') && h('small', {}, ` = ${t.score}`)) : ''; })]))));
+    all.length > 0 && h('section', {}, h('h2', {}, 'Alle Aufnahmen'), can('correct') && h('p', { class: 'quiet' }, 'Zum Korrigieren auf eine Aufnahme tippen.'), table(['Aufnahme', ...all.map(p => nameOf(p.id))],
+      Array.from({ length: most }, (_, i) => [i + 1, ...all.map(p => { const t = p.turns[i]; return t ? h(can('correct') && t !== game.turn ? 'button' : 'span', can('correct') && t !== game.turn ? { type: 'button', class: 'fix', title: 'Korrigieren', onclick: () => correct(p.id, i) } : {}, turnText(t), (g.mode === 'x01' && t.sum === undefined || g.mode === 'cricket' || g.mode === 'shanghai') && h('small', {}, ` = ${t.score}`)) : ''; })]))));
 }
 
 // ---------- Verlauf ----------
@@ -2204,7 +2308,8 @@ const ROLES = [['viewer', 'Zuschauer', 'Laufende Spiele, Turniere, Verlauf und S
   ['user', 'Benutzer', 'Mitspielen, eigene Spiele eintragen und Statistik ansehen. In fremde Spiele und Turniere eintragen geht nur, wenn deren Ersteller es erlaubt.'],
   ['admin', 'Admin', 'Darf alles, auch Zugänge verwalten und in jedes Spiel eingreifen.']];
 const RIGHTS = [['games', 'Spiele anlegen'], ['tournaments', 'Turniere anlegen'], ['players', 'Neue Spieler anlegen'], ['tablet', 'Spiele an Wandtablets schicken'],
-  ['invite', 'Personen einladen', 'Auch Anfragen freigeben, immer als Benutzer oder Zuschauer'], ['visits', 'Andere Vereine einladen'], ['watch', 'Zuschauer-Link verwalten', 'Höchstens für eine Woche']];
+  ['invite', 'Personen einladen', 'Auch Anfragen freigeben, immer als Benutzer oder Zuschauer'], ['visits', 'Andere Vereine einladen'], ['watch', 'Zuschauer-Link verwalten', 'Höchstens für eine Woche'],
+  ['correct', 'Eingetragene Würfe korrigieren', 'In allen Spielen, auch in beendeten']];
 const USER_RIGHTS = ['games', 'tournaments', 'players', 'tablet'];
 /** Rolle in Worten, mit dem, was vom üblichen Benutzer abweicht. */
 function roleText({ role, rights }) {
