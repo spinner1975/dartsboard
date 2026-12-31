@@ -489,15 +489,16 @@ def load_colors(con):
     return {**{key: color for key, (_, color) in COLORS.items()}, **load_setting(con, "farben", {})}
 
 
-EFFECTS = ("feuerwerk", "fruehstueck")  # Animationen im Spiel, ab Werk an
+EFFECTS = ("feuerwerk", "fruehstueck", "lolli")  # Animationen im Spiel, ab Werk an
 
 
 def load_effects(con):
     return {**dict.fromkeys(EFFECTS, True), **load_setting(con, "animationen", {})}
 
 
-def valid_effects(value):
-    return isinstance(value, dict) and set(value) == set(EFFECTS) and all(isinstance(on, bool) for on in value.values())
+def valid_effects(value, older=False):
+    """older: Ältere Sicherungen kennen noch nicht alle Animationen."""
+    return isinstance(value, dict) and (set(value) <= set(EFFECTS) if older else set(value) == set(EFFECTS)) and all(isinstance(on, bool) for on in value.values())
 
 
 def api_effects_save(r):
@@ -2208,7 +2209,7 @@ def valid_row(table, kinds, row):
         stored = json.loads(values["value"])
         return isinstance(stored, dict) and all(key in COLORS and isinstance(c, str) and re.fullmatch("#[0-9a-f]{6}", c) for key, c in stored.items())
     if table == "settings" and values["key"] == "animationen":
-        return valid_effects(json.loads(values["value"]))
+        return valid_effects(json.loads(values["value"]), older=True)
     if table == "settings" and values["key"] in ("app_symbol", "vereinslogo"):
         return isinstance(json.loads(values["value"]), dict)
     if table == "settings" and values["key"] == "vereinsheim":

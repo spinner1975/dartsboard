@@ -882,7 +882,7 @@ async function viewGame(id) {
     const no = game.refuse(e);
     if (no) { toast(no, true); return false; }
     if (where) spots.set(g.events.length, where);
-    stopBreakfast(); // der nächste Dart hat Vorrang
+    stopTreat(); // der nächste Dart hat Vorrang
     const before = game.current, bustsBefore = before.turns.filter(t => t.bust).length;
     const placed = game.places.length;
     change([...g.events, e]);
@@ -893,17 +893,17 @@ async function viewGame(id) {
     if (g.mode === 'x01' && typeof e === 'string' && !game.turn) {
       const cheer = cheerOf(game.players.get(before.id).turns.at(-1));
       if (!effects[cheer]) { /* nichts zu feiern oder abgeschaltet */ } else if (cheer === 'feuerwerk') stopFireworks = fireworks(slot);
-      else if (!game.over) stopBreakfast = breakfast(slot, nameOf(before.id));
+      else if (!game.over) stopTreat = TREATS[cheer](slot, nameOf(before.id));
     }
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
   const describe = e => (typeof e === 'string' ? Board.speak(e) : { add: `${nameOf(e.p)} dazu`, rm: `${nameOf(e.p)} raus`, order: 'Reihenfolge', swap: 'Startspieler getauscht', on: 'Weiterspielen', end: 'Spielende' }[e.t]);
-  let stopFireworks = () => {}, stopBreakfast = () => {};
+  let stopFireworks = () => {}, stopTreat = () => {};
   function undo() {
     if (!g.events.length || !g.writes) return;
     stopFireworks();
-    stopBreakfast();
+    stopTreat();
     spots.delete(g.events.length - 1);
     let left = g.events.slice(0, -1);
     // Bei der Summe zählt die Aufnahme als Ganzes, auch wenn 180 oder das Frühstück aus einzelnen Darts besteht
@@ -1410,8 +1410,8 @@ function fireworks(slot, duration = 10000) {
     c.strokeText('180!', w / 2, t / 2); c.fillText('180!', w / 2, t / 2);
   });
 }
-/** Was eine fertige Aufnahme bei X01 auslöst. Einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück. */
-const cheerOf = turn => (turn.bust ? '' : turn.score === 180 ? 'feuerwerk' : turn.darts.map(d => d.e).sort().join() === 'S1,S20,S5' ? 'fruehstueck' : '');
+/** Was eine fertige Aufnahme bei X01 auslöst. Einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück, dreimal die 1 ein Lolli. */
+const cheerOf = turn => (turn.bust ? '' : turn.score === 180 ? 'feuerwerk' : { 'S1,S20,S5': 'fruehstueck', 'S1,S1,S1': 'lolli' }[turn.darts.map(d => d.e).sort().join()] || '');
 /** Feiert auf dem Bildschirm im Vereinsheim, was in den laufenden Spielen neu dazukommt, eins nach dem anderen.
     Was beim ersten Laden, nach einer Unterbrechung oder in einem neu aufgetauchten Spiel schon dasteht, gilt als alt. */
 function cheerleader() {
@@ -1423,10 +1423,10 @@ function cheerleader() {
     const it = queue.shift();
     if (!it) return;
     const lasts = it.kind === 'feuerwerk' ? 7000 : 4200, who = [it.name, it.board].filter(Boolean).join(', ');
-    const stage = h('div', { class: 'cheer', role: 'status' }, it.kind === 'feuerwerk' && who); // das Frühstück nennt den Namen selbst
+    const stage = h('div', { class: 'cheer', role: 'status' }, it.kind === 'feuerwerk' && who); // Frühstück und Lolli nennen den Namen selbst
     document.body.append(stage);
     now = { ...it, stage };
-    if (it.kind === 'feuerwerk') fireworks(stage, lasts); else breakfast(stage, who);
+    if (it.kind === 'feuerwerk') fireworks(stage, lasts); else TREATS[it.kind](stage, who);
     timer = setTimeout(next, lasts);
   };
   return {
@@ -1442,7 +1442,7 @@ function cheerleader() {
           if (i < p.turns.length - 2) seen.add(key); // nachträglich korrigiert, das ist längst vorbei
           if (seen.has(key)) return; // auch zurückgenommen und noch einmal eingetragen zählt nur einmal
           seen.add(key);
-          if (fresh && shown.includes(g.id) && effects[kind] && !(kind === 'fruehstueck' && game.over)) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
+          if (fresh && shown.includes(g.id) && effects[kind] && !(kind !== 'feuerwerk' && game.over)) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
         });
       }
       shown = games.map(g => g.id);
@@ -1495,16 +1495,68 @@ function breakfast(slot, name) {
       c.restore();
     });
     c.restore();
-    const pop = Math.min(at / 350, 1);
-    c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.strokeStyle = '#000';
-    for (const [text, y, height, color] of [['Frühstück!', .1, .15, '#ffd23f'], [`für ${name}`, .215, .075, '#ffffff']]) {
-      c.font = `800 ${size * height * pop}px system-ui, sans-serif`;
-      c.lineWidth = size * height * .14; c.fillStyle = color;
-      c.strokeText(text, w / 2, t * y, w * .94); c.fillText(text, w / 2, t * y, w * .94);
-    }
+    treatText(c, w, t, at, 'Frühstück!', name);
     c.globalAlpha = 1;
   });
 }
+/** Überschrift über Frühstück und Lolli, darunter für wen. */
+function treatText(c, w, t, at, title, name) {
+  const size = Math.min(w, t), pop = Math.min(at / 350, 1);
+  c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.strokeStyle = '#000';
+  for (const [text, y, height, color] of [[title, .1, .15, '#ffd23f'], [`für ${name}`, .215, .075, '#ffffff']]) {
+    c.font = `800 ${size * height * pop}px system-ui, sans-serif`;
+    c.lineWidth = size * height * .14; c.fillStyle = color;
+    c.strokeText(text, w / 2, t * y, w * .94); c.fillText(text, w / 2, t * y, w * .94);
+  }
+}
+/** Vier Sekunden für dreimal die 1: Ein Lolli dreht sich herein, je Dart kommt eine Farbe dazu, dann die Schleife. */
+function lolly(slot, name) {
+  const disc = (c, r, color) => { c.fillStyle = color; c.beginPath(); c.arc(0, 0, r, 0, 7); c.fill(); };
+  const colors = ['#ff3d78', '#ffc021', '#25b6f0'], calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Gezeichnet in Lolligrößen: 1 ist der Radius
+  const stripe = (c, from) => {
+    c.beginPath();
+    for (let i = 0; i <= 40; i++) { const r = i / 40 * 1.02, a = from + r * 3.4; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+    for (let i = 40; i >= 0; i--) { const r = i / 40 * 1.02, a = from + .72 + r * 3.4; c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+    c.fill();
+  };
+  return overlay(slot, 4200, (c, w, t, now) => {
+    const at = calm ? 3200 : now, size = Math.min(w, t), slide = 1 - (1 - Math.min(at / 600, 1)) ** 3;
+    const count = Math.max(0, Math.min(3, Math.floor((at - 550) / 400) + 1)), step = ((at - 550) % 400) / 400;
+    const sway = at > 1900 ? Math.sin((at - 1900) / 170) * .13 * Math.exp((1900 - at) / 1300) : 0;
+    const pop = count && at < 1750 ? 1 + Math.sin(Math.min(step * 2, 1) * Math.PI) * .07 : 1;
+    c.clearRect(0, 0, w, t);
+    c.globalAlpha = Math.min(1, (4200 - now) / 400);
+    c.fillStyle = 'rgba(0,0,0,.45)';
+    c.fillRect(0, 0, w, t);
+    c.save();
+    c.translate(w / 2, t * .99 + (1 - slide) * t); c.rotate(sway); c.scale(size * .226, size * .226);
+    c.lineCap = 'round';
+    for (const [x, width, color] of [[0, .153, '#b9c2c8'], [-.006, .106, '#ffffff']]) {
+      c.strokeStyle = color; c.lineWidth = width;
+      c.beginPath(); c.moveTo(x, 0); c.lineTo(x, -1.47); c.stroke();
+    }
+    c.translate(0, -1.97); c.scale(pop, pop);
+    c.save();
+    c.rotate((1 - slide) * -9 + at / 2600);
+    disc(c, 1.04, '#a81848'); disc(c, 1, '#ffffff');
+    c.beginPath(); c.arc(0, 0, 1, 0, 7); c.clip();
+    for (let i = 0; i < count; i++) { c.fillStyle = colors[i]; stripe(c, i * Math.PI / 3); stripe(c, i * Math.PI / 3 + Math.PI); }
+    c.restore();
+    c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = .094;
+    c.beginPath(); c.arc(0, 0, .78, 3.5, 4.35); c.stroke();
+    if (count === 3) {
+      c.translate(0, 1.08);
+      c.fillStyle = '#e8401c';
+      for (const d of [-1, 1]) { c.beginPath(); c.moveTo(0, 0); c.quadraticCurveTo(d * .235, -.28, d * .46, -.153); c.quadraticCurveTo(d * .365, 0, d * .46, .165); c.quadraticCurveTo(d * .235, .26, 0, 0); c.fill(); }
+      disc(c, .088, '#a82a10');
+    }
+    c.restore();
+    treatText(c, w, t, at, 'Trost-Lolli!', name);
+    c.globalAlpha = 1;
+  });
+}
+const TREATS = { fruehstueck: breakfast, lolli: lolly };
 
 // ---------- Aufnahme korrigieren ----------
 
@@ -2426,7 +2478,7 @@ function effectSection(d) {
     return h('label', { class: 'check' }, box, h('span', {}, name, h('small', {}, about)));
   };
   return h('section', { class: 'narrow' }, h('h2', {}, 'Animationen'), h('p', { class: 'quiet' }, 'Gilt auf allen Geräten und auf dem Bildschirm im Vereinsheim, auch in laufenden Spielen. Gezählt wird ohne Animation genauso.'),
-    row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'));
+    row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'), row('lolli', 'Trost-Lolli', 'Nach dreimal der einfachen 1'));
 }
 const AREAS = [
   ['personen', 'Personen', 'people', () => can('invite'),

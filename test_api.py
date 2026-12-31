@@ -170,7 +170,7 @@ def run(env):
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
     for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}, {"t": "swap", "p": 1}):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
-    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None, "effects": {"feuerwerk": True, "fruehstueck": True}})
+    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None, "effects": {"feuerwerk": True, "fruehstueck": True, "lolli": True}})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
     expect("Laufendes Spiel steht als offen in der Statistik", [g["status"] for g in call("GET", "stats", cookie=anna)[1]["games"]], ["open"])
     expect("Spiel beenden", save(2, ["T20"], "done", {"winners": [anna_id], "rows": [{"p": anna_id, "v": "fertig"}]})[0], 200)
@@ -280,7 +280,7 @@ def run(env):
     status, view, _ = beamer(first_wall)
     last = [g for g in view["recent"] if g["id"] == seen]
     expect("Bildschirm zeigt auch letzte Ergebnisse", (status, len(last), len(view["recent"]) <= 6, bool(view["app"])), (200, 1, True, True))
-    expect("Bildschirm kennt die Animationen", view["effects"], {"feuerwerk": True, "fruehstueck": True})
+    expect("Bildschirm kennt die Animationen", view["effects"], {"feuerwerk": True, "fruehstueck": True, "lolli": True})
     expect("Bildschirm zeigt nur Kurznamen", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine") if w in json.dumps(view)], view["names"][str(twins[2])]), ([], "Blitz"))
     expect("Bildschirm unverändert kurz beantwortet", beamer(first_wall, version=view["version"])[1], {"same": True})
     call("POST", "admin/watch-key", {}, admin)
@@ -424,7 +424,7 @@ def run(env):
     expect("Doppel bleibt Doppel", call("GET", f"tournaments/{pairs}", cookie=anna)[1]["doubles"], True)
     call("DELETE", f"games/{game}", cookie=anna)
     call("DELETE", f"tournaments/{pairs}", cookie=anna)
-    both, only = {"feuerwerk": True, "fruehstueck": True}, {"feuerwerk": False, "fruehstueck": True}
+    both, only = {"feuerwerk": True, "fruehstueck": True, "lolli": True}, {"feuerwerk": False, "fruehstueck": True, "lolli": True}
     expect("Animationen nur für Admins", call("PUT", "admin/effects", only, anna)[0], 403)
     for bad in ({"feuerwerk": False}, {**both, "x": True}, {**both, "feuerwerk": 1}):
         expect(f"Animationen geprüft {bad}", call("PUT", "admin/effects", bad, admin)[0], 400)
@@ -959,6 +959,7 @@ def restore_tests(env, admin, nora, copy):
                     "falscher Typ": changed("UPDATE games SET started = 'x' WHERE id = (SELECT min(id) FROM games)"),
                     "kaputtes JSON": changed("UPDATE games SET events = '{' WHERE id = (SELECT min(id) FROM games)"),
                     "falsche Farbe": changed("INSERT OR REPLACE INTO settings VALUES('farben', '{\"farbe\": \"<script>\"}')"),
+                    "fremde Animation": changed("INSERT OR REPLACE INTO settings VALUES('animationen', '{\"x\": true}')"),
                     "falsche Adresse": changed("UPDATE settings SET value = '{\"host\": 1}' WHERE key = 'vereinsheim'"), "falscher Termin": changed("UPDATE visits SET day = 'x'"),
                     "neuere Fassung": changed("ALTER TABLE users ADD COLUMN neu TEXT"), "kein Admin": changed("UPDATE users SET admin = 0")}
             server_answers = {}
@@ -970,6 +971,8 @@ def restore_tests(env, admin, nora, copy):
                     server = subprocess.Popen([sys.executable, SERVER], env={**env, "DATA_DIR": data_dir, "PORT": port, "RESTORE_WEB": "ja"}, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                     time.sleep(1)
             expect("Falsche Dateien abgelehnt", {name: status for name, (status, _) in server_answers.items()}, {name: 400 for name in evil})
+            older = changed("INSERT OR REPLACE INTO settings VALUES('animationen', '{\"feuerwerk\": false, \"fruehstueck\": true}')")
+            expect("Ältere Sicherung ohne Lolli", send(older, admin)[0], 200)
             status, preview = send(copy, admin)
             expect("Vorschau", (status, preview["replaced"], preview["now"]["players"] - preview["file"]["players"]), (200, False, 1))
             expect("Bisher nichts geändert", dump() == before, True)
