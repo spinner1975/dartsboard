@@ -489,7 +489,7 @@ def load_colors(con):
     return {**{key: color for key, (_, color) in COLORS.items()}, **load_setting(con, "farben", {})}
 
 
-EFFECTS = ("feuerwerk", "fruehstueck", "lolli")  # Animationen im Spiel, ab Werk an
+EFFECTS = ("feuerwerk", "fruehstueck", "lolli", "madhouse")  # Animationen im Spiel, ab Werk an
 
 
 def load_effects(con):
@@ -977,13 +977,13 @@ def api_watch(r):
                 last = con.execute("SELECT max(updated) FROM games WHERE tournament = ?", (t["id"],)).fetchone()[0] or t["created"]
                 cups[-1]["old"] = last < now - SCREEN_WINNER
         shown = {p for g in games for p in game_players(g["config"], g["events"])} | {p for t in cups for p in t["players"]}
-        extra = {}
+        extra = {"effects": load_effects(con)}
         if screen:
             recent = [{"id": g["id"], "mode": g["mode"], "updated": g["updated"], "tournament_name": g["tournament_name"],
                        "config": json.loads(g["config"]), "result": json.loads(g["result"])}
                       for g in con.execute(GAMES + "WHERE g.status = 'done' ORDER BY g.updated DESC LIMIT ?", (SCREEN_RESULTS,))]
             shown |= {p for g in recent for p in g["config"]["players"]} | {row["p"] for g in recent for row in g["result"].get("rows", [])}
-            extra = {"recent": recent, "effects": load_effects(con), "app": f"{program_version()}-{club_version(con)}"}
+            extra |= {"recent": recent, "app": f"{program_version()}-{club_version(con)}"}
         out = {"games": games, "tournaments": cups, "names": watch_names(con, shown), **extra}
     version = hashlib.sha256(json.dumps(out).encode()).hexdigest()[:16]
     return {"same": True} if r.data.get("version") == version else {**out, "version": version}

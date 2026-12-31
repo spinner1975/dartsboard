@@ -891,9 +891,9 @@ async function viewGame(id) {
       toast(`Überworfen. ${nameOf(before.id)} bleibt bei ${game.players.get(before.id).left}.`, true);
     }
     if (g.mode === 'x01' && typeof e === 'string' && !game.turn) {
-      const cheer = cheerOf(game.players.get(before.id).turns.at(-1));
-      if (!effects[cheer]) { /* nichts zu feiern oder abgeschaltet */ } else if (cheer === 'feuerwerk') stopFireworks = fireworks(slot);
-      else if (!game.over) stopTreat = TREATS[cheer](slot, nameOf(before.id));
+      const cheer = cheersOf(game.players.get(before.id).turns.at(-1), g.config.out).find(kind => effects[switchOf(kind)]);
+      if (cheer === 'feuerwerk') stopFireworks = fireworks(slot);
+      else if (cheer) stopTreat = TREATS[cheer](slot, nameOf(before.id));
     }
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
@@ -1079,7 +1079,7 @@ async function viewGame(id) {
     game = new Darts.Game(g.mode, g.config, g.events);
     title.textContent = gameTitle(g);
     const duel = kind === 'sum' && g.writes && !game.over && !game.turn && !game.playOn && game.sides().length === 2; // zu zweit beide groß nebeneinander
-    scores.replaceChildren(...(duel ? [drawDuel()] : drawScores(game)));
+    scores.replaceChildren(...(duel ? [drawDuel()] : drawScores(game, effects)));
     queueMicrotask(showCurrent); // erst messen, wenn auch die Eingabe darunter steht
     const last = g.events.at(-1), shows = g.writes ? kind : 'board'; // wer zusieht, sieht die Darts auf der Scheibe
     const what = last && typeof last !== 'string' ? 'Schritt' : last && !Darts.isDart(last) || kind === 'sum' && !game.turn ? 'Aufnahme' : 'Wurf';
@@ -1162,7 +1162,7 @@ async function viewGame(id) {
     };
     const legs = p => cup.past.filter(x => x.winners.some(w => game.members(p.id).includes(w))).length;
     const head = p => h('div', { class: 'seat' + (on(p) ? ' on' : ''), 'aria-current': on(p) ? 'true' : null },
-      h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id))), h('strong', {}, bigNumber(p.left)), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
+      h('div', { class: 'who' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id)), inMadhouse(game, p, effects) && houseSign()), h('strong', {}, bigNumber(p.left)), game.config.teams && h('small', {}, on(p) ? `${nameOf(game.cur)} wirft` : ''));
     const out = { double: 'Doppel aus', master: 'Doppel oder Triple aus', single: 'Beliebig aus' }[game.config.out];
     // Rest nach jeder Aufnahme
     const rows = turns.map((list, i) => { let left = game.config.start; return list.map(t => ({ left: left -= t.score, t })); });
@@ -1249,7 +1249,7 @@ function wayOut(game) {
 const bigNumber = n => (String(n).length > 3 ? h('span', { class: 'long' }, n) : n);
 /** Platz dessen, der beim Weiterspielen schon fertig ist, sonst 0. */
 const placeOf = (game, p) => (game.playOn ? game.places.indexOf(p.id) + 1 : 0);
-function drawScores(game) {
+function drawScores(game, effects) {
   const cur = game.current, out = [];
   const turnScore = game.turn ? game.turn.score : 0;
   if (!game.over) {
@@ -1264,7 +1264,7 @@ function drawScores(game) {
         : game.mode === 'clock' ? ({ any: 'Jedes Feld zählt', jump: 'Doppel und Triple springen', double: 'Nur Doppel', triple: 'Nur Triple' })[game.config.rule]
           : `${cur.fox ? 'Fuchs' : `Jäger, ${game.players.get(game.config.fox).pos - cur.pos} Felder dahinter`}${game.config.hits > 1 ? `, Treffer ${cur.hits} von ${game.config.hits}` : ''}`;
     }
-    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name faces' }, picturesOf(cur.id), h('span', {}, nameOf(cur.id), clubOf(cur.id))), h('div', { class: 'big' }, bigNumber(big)),
+    out.push(h('div', { class: 'now' + (game.mode === 'cricket' ? ' compact' : ''), 'aria-live': 'polite' }, h('div', { class: 'name faces' }, picturesOf(cur.id), h('span', {}, nameOf(cur.id), clubOf(cur.id)), inMadhouse(game, cur, effects) && houseSign()), h('div', { class: 'big' }, bigNumber(big)),
       throwBoxes(game), h('div', { class: 'note' }, note), game.mode === 'x01' && h('div', { class: 'sum' }, turnScore ? `+${turnScore}` : ''), lastTurn(game)));
   }
   if (game.mode === 'cricket') out.push(cricketTable(game));
@@ -1274,7 +1274,8 @@ function drawScores(game) {
       const last = game.sideTurns(p).filter(t => t !== game.turn).at(-1), on = !game.over && game.members(p.id).includes(game.cur);
       const place = placeOf(game, p);
       return h('li', { class: (on ? 'cur' : '') + (game.winners.includes(p.id) ? ' won' : ''), 'aria-current': on ? 'true' : null },
-        h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, place ? game.summary(p) : last ? turnText(last) : ''), h('b', { 'aria-label': place ? `Platz ${place}` : null }, place ? place + '.' : value(p)));
+        inMadhouse(game, p, effects) ? h('span', { class: 'im-haus' }, game.members(p.id).map(photoOf), h('span', {}, sideName(game, p.id)), houseSign())
+          : h('span', {}, game.members(p.id).map(photoOf), sideName(game, p.id), p.fox && h('i', {}, 'Fuchs')), h('small', {}, place ? game.summary(p) : last ? turnText(last) : ''), h('b', { 'aria-label': place ? `Platz ${place}` : null }, place ? place + '.' : value(p)));
     })));
   }
   return out;
@@ -1410,8 +1411,20 @@ function fireworks(slot, duration = 10000) {
     c.strokeText('180!', w / 2, t / 2); c.fillText('180!', w / 2, t / 2);
   });
 }
-/** Was eine fertige Aufnahme bei X01 auslöst. Einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück, dreimal die 1 ein Lolli. */
-const cheerOf = turn => (turn.bust ? '' : turn.score === 180 ? 'feuerwerk' : { 'S1,S20,S5': 'fruehstueck', 'S1,S1,S1': 'lolli' }[turn.darts.map(d => d.e).sort().join()] || '');
+/** Was eine fertige Aufnahme bei X01 auslöst. Einzeln geworfen und in jeder Reihenfolge ist 5, 20 und 1 ein Frühstück, dreimal die 1 ein Lolli.
+    Im Madhouse steht, wer 2 Rest hat und die Doppel 1 braucht. Passt mehreres, steht das Seltenere vorn. */
+function cheersOf(turn, out) {
+  if (turn.bust) return [];
+  const double = out !== 'single', left = turn.start - turn.score;
+  return [
+    turn.score === 180 && 'feuerwerk',
+    double && left === 2 && turn.score > 0 && 'madhouse',
+    double && turn.out && (turn.darts.at(-1)?.e === 'D1' || turn.start === 2) && 'madhouse-raus',
+    { 'S1,S20,S5': 'fruehstueck', 'S1,S1,S1': 'lolli' }[turn.darts.map(d => d.e).sort().join()],
+  ].filter(Boolean);
+}
+/** Unter welchem Schalter der Verwaltung eine Animation läuft. */
+const switchOf = kind => kind.split('-')[0];
 /** Feiert auf dem Bildschirm im Vereinsheim, was in den laufenden Spielen neu dazukommt, eins nach dem anderen.
     Was beim ersten Laden, nach einer Unterbrechung oder in einem neu aufgetauchten Spiel schon dasteht, gilt als alt. */
 function cheerleader() {
@@ -1423,7 +1436,7 @@ function cheerleader() {
     const it = queue.shift();
     if (!it) return;
     const lasts = it.kind === 'feuerwerk' ? 7000 : 4200, who = [it.name, it.board].filter(Boolean).join(', ');
-    const stage = h('div', { class: 'cheer', role: 'status' }, it.kind === 'feuerwerk' && who); // Frühstück und Lolli nennen den Namen selbst
+    const stage = h('div', { class: 'cheer', role: 'status' }, it.kind === 'feuerwerk' && who); // die anderen nennen den Namen selbst
     document.body.append(stage);
     now = { ...it, stage };
     if (it.kind === 'feuerwerk') fireworks(stage, lasts); else TREATS[it.kind](stage, who);
@@ -1436,13 +1449,15 @@ function cheerleader() {
       for (const g of games.filter(x => x.mode === 'x01')) {
         const game = new Darts.Game(g.mode, g.config, g.events);
         for (const p of game.players.values()) p.turns.forEach((turn, i) => {
-          const kind = turn !== game.turn && cheerOf(turn), key = [g.id, p.id, i, kind].join();
-          if (!kind) return;
-          there.add(key);
-          if (i < p.turns.length - 2) seen.add(key); // nachträglich korrigiert, das ist längst vorbei
-          if (seen.has(key)) return; // auch zurückgenommen und noch einmal eingetragen zählt nur einmal
-          seen.add(key);
-          if (fresh && shown.includes(g.id) && effects[kind] && !(kind !== 'feuerwerk' && game.over)) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
+          const kinds = turn !== game.turn ? cheersOf(turn, g.config.out) : [], first = kinds.find(kind => effects[switchOf(kind)]);
+          for (const kind of kinds) {
+            const key = [g.id, p.id, i, kind].join();
+            there.add(key);
+            if (i < p.turns.length - 2) seen.add(key); // nachträglich korrigiert, das ist längst vorbei
+            if (seen.has(key)) continue; // auch zurückgenommen und noch einmal eingetragen zählt nur einmal
+            seen.add(key);
+            if (fresh && shown.includes(g.id) && kind === first) queue.push({ key, kind, game: g.id, name: nameOf(p.id), board: g.board_name || (g.board ? `Scheibe ${g.board}` : '') });
+          }
         });
       }
       shown = games.map(g => g.id);
@@ -1495,15 +1510,16 @@ function breakfast(slot, name) {
       c.restore();
     });
     c.restore();
-    treatText(c, w, t, at, 'Frühstück!', name);
+    treatText(c, w, t, at, treatFor('Frühstück!', name));
     c.globalAlpha = 1;
   });
 }
-/** Überschrift über Frühstück und Lolli, darunter für wen. */
-function treatText(c, w, t, at, title, name) {
+/** Überschrift über Frühstück und Lolli, darunter für wen: Text, Höhe der Zeile, Schriftgröße, Farbe. */
+const treatFor = (title, name) => [[title, .1, .15, '#ffd23f'], [`für ${name}`, .215, .075, '#ffffff']];
+function treatText(c, w, t, at, lines) {
   const size = Math.min(w, t), pop = Math.min(at / 350, 1);
   c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.strokeStyle = '#000';
-  for (const [text, y, height, color] of [[title, .1, .15, '#ffd23f'], [`für ${name}`, .215, .075, '#ffffff']]) {
+  for (const [text, y, height, color] of lines) {
     c.font = `800 ${size * height * pop}px system-ui, sans-serif`;
     c.lineWidth = size * height * .14; c.fillStyle = color;
     c.strokeText(text, w / 2, t * y, w * .94); c.fillText(text, w / 2, t * y, w * .94);
@@ -1552,11 +1568,80 @@ function lolly(slot, name) {
       disc(c, .088, '#a82a10');
     }
     c.restore();
-    treatText(c, w, t, at, 'Trost-Lolli!', name);
+    treatText(c, w, t, at, treatFor('Trost-Lolli!', name));
     c.globalAlpha = 1;
   });
 }
-const TREATS = { fruehstueck: breakfast, lolli: lolly };
+/** Das Madhouse: Farbe und Ecken je Fläche, Fuß der Tür bei 0,0. */
+const MADHOUSE = [
+  ['#4d2d73', [60, -300, 66, -430, 172, -440, 165, -300]], ['#e8401c', [42, -424, 128, -560, 196, -438]],
+  ['#6d42a0', [-150, 0, -172, -272, 158, -300, 150, 0]], ['#c43414', [-215, -262, -50, -425, 198, -292]],
+  ['#e8401c', [-190, -272, -50, -412, 170, -298]], ['#4d2d73', [-135, -330, -140, -412, -100, -416, -98, -368]],
+  ['#2a1640', [-52, 0, -52, -130, 48, -138, 52, 0]], ['#ffd23f', [-42, 0, -42, -121, 39, -127, 42, 0]],
+  ['#4d2d73', [-190, 0, 190, 0, 205, 18, -205, 18]],
+];
+const MADHOUSE_WINDOWS = [[118, -372, 40, 50, .08], [-92, -200, 62, 66, -.1], [88, -206, 66, 62, .09]];
+/** Kleines Haus neben dem Namen, solange jemand 2 Rest hat. */
+const houseSign = () => Board.svg('svg', { class: 'haus', viewBox: '-215 -565 430 590', role: 'img', 'aria-label': 'Im Madhouse' },
+  ...MADHOUSE.map(([fill, points]) => Board.svg('polygon', { fill, points: points.join(' ') })),
+  ...MADHOUSE_WINDOWS.map(([x, y, w, t]) => Board.svg('rect', { fill: '#ffd23f', x: x - w / 2, y: y - t / 2, width: w, height: t })));
+const inMadhouse = (game, p, effects) => !!(effects && effects.madhouse) && game.mode === 'x01' && !game.over && game.config.out !== 'single' && p.left === 2;
+/** Vier Sekunden fürs Madhouse. Hinein: Das Haus wackelt, die Tür fällt zu. "out": Sie springt auf, der Name fliegt mit Konfetti heraus. */
+function madhouse(slot, name, out) {
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, spin = [];
+  const area = (c, color, points) => { c.fillStyle = color; c.beginPath(); for (let i = 0; i < points.length; i += 2) c.lineTo(points[i], points[i + 1]); c.closePath(); c.fill(); };
+  const dot = (c, x, y, r, color) => { c.fillStyle = color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); };
+  if (out) for (let i = 0; i < 70; i++) spin.push({ angle: -Math.PI * (.08 + .84 * Math.random()), speed: .35 + Math.random() * .64, size: 9 + Math.random() * 9, color: ['#ff3d78', '#ffc021', '#25b6f0', '#37e24a', '#ffffff'][i % 5] });
+  return overlay(slot, 4200, (c, w, t, now) => {
+    const at = calm ? (out ? 2100 : 3000) : now, unit = Math.min(w, t) / 752, slide = 1 - (1 - Math.min(at / 550, 1)) ** 3;
+    // Wie weit die Tür offen steht und wie schief das Haus gerade wackelt
+    const door = out ? Math.max(0, Math.min((at - 900) / 180, 1)) : at < 700 ? 1 : Math.max(0, Math.min(1, 1 - (at - 1500) / 160));
+    const sway = out ? (at > 400 && at < 900 ? Math.sin(at / 22) * .02 : 0) : at > 1600 ? Math.sin((at - 1600) / 75) * .055 * Math.exp((1600 - at) / 700) : Math.sin(at / 130) * .02;
+    const lit = i => (out ? at > 900 || i === 1 : at > 1650 ? Math.sin(at / (150 + i * 47) + i * 2) > -.35 : i === 1);
+    c.clearRect(0, 0, w, t);
+    c.globalAlpha = Math.min(1, (4200 - now) / 400);
+    c.fillStyle = 'rgba(0,0,0,.6)';
+    c.fillRect(0, 0, w, t);
+    c.save();
+    c.translate(w / 2, t * .96 + (1 - slide) * t); c.rotate(sway); c.scale(unit * .9, unit * .9);
+    for (const [color, points] of MADHOUSE) area(c, color, points);
+    MADHOUSE_WINDOWS.forEach(([x, y, width, height, turn], i) => {
+      c.save();
+      c.translate(x, y); c.rotate(turn);
+      c.fillStyle = '#2a1640'; c.fillRect(-width / 2 - 6, -height / 2 - 6, width + 12, height + 12);
+      c.fillStyle = lit(i) ? '#ffd23f' : '#3b2a4d'; c.fillRect(-width / 2, -height / 2, width, height);
+      c.fillStyle = '#2a1640'; c.fillRect(-3, -height / 2, 6, height); c.fillRect(-width / 2, -3, width, 6);
+      c.restore();
+    });
+    dot(c, -32, -325, 25, '#ffd23f'); dot(c, -26, -325, 9, '#2a1640');
+    const wide = 1 - door * .82;
+    area(c, '#e8401c', [-42, 0, -42, -121, -42 + 81 * wide, -127 - door * 14, -42 + 84 * wide, door * 14]);
+    if (door < .6) dot(c, -42 + 68 * wide, -60, 6, '#ffd23f');
+    c.restore();
+    const since = at - 950;
+    if (out && since > 0) {
+      for (const p of spin) {
+        c.save();
+        c.translate(w / 2 + Math.cos(p.angle) * p.speed * since * .9 * unit, t * .96 + (-83 + Math.sin(p.angle) * p.speed * since * 1.25 + since * since * .00042) * unit);
+        c.rotate(since / 160 + p.speed * 9);
+        c.fillStyle = p.color; c.fillRect(-p.size / 2 * unit, -p.size / 3 * unit, p.size * unit, p.size * .66 * unit);
+        c.restore();
+      }
+      const fly = 1 - (1 - Math.min(since / 650, 1)) ** 3;
+      c.save();
+      c.translate(w / 2, t * .96 - (75 + 263 * fly) * unit); c.rotate((1 - fly) * -6);
+      c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
+      c.font = `800 ${(20 + 100 * fly) * unit}px system-ui, sans-serif`;
+      c.strokeStyle = '#000'; c.lineWidth = (2 + 16 * fly) * unit; c.fillStyle = '#ffffff';
+      c.strokeText(name, 0, 0, w * .94); c.fillText(name, 0, 0, w * .94);
+      c.restore();
+    }
+    treatText(c, w, t, at, out ? [['Raus aus dem', .075, .085, '#ffffff'], ['Madhouse!', .175, .135, '#ffd23f']]
+      : [['Willkommen im', .06, .075, '#ffffff'], ['Madhouse!', .15, .125, '#ffd23f'], [name, .25, .075, '#ffffff']]);
+    c.globalAlpha = 1;
+  });
+}
+const TREATS = { fruehstueck: breakfast, lolli: lolly, madhouse, 'madhouse-raus': (slot, name) => madhouse(slot, name, true) };
 
 // ---------- Aufnahme korrigieren ----------
 
@@ -2478,7 +2563,8 @@ function effectSection(d) {
     return h('label', { class: 'check' }, box, h('span', {}, name, h('small', {}, about)));
   };
   return h('section', { class: 'narrow' }, h('h2', {}, 'Animationen'), h('p', { class: 'quiet' }, 'Gilt auf allen Geräten und auf dem Bildschirm im Vereinsheim, auch in laufenden Spielen. Gezählt wird ohne Animation genauso.'),
-    row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'), row('lolli', 'Trost-Lolli', 'Nach dreimal der einfachen 1'));
+    row('feuerwerk', 'Feuerwerk', 'Nach einer 180'), row('fruehstueck', 'Frühstück', 'Nach 5, 20 und 1'), row('lolli', 'Trost-Lolli', 'Nach dreimal der einfachen 1'),
+    row('madhouse', 'Madhouse', 'Mit 2 Rest, wenn nur noch die Doppel 1 hilft'));
 }
 const AREAS = [
   ['personen', 'Personen', 'people', () => can('invite'),
@@ -2681,11 +2767,11 @@ function viewWatch(token, screen = false) {
     clearTimeout(timer);
     if (document.visibilityState === 'visible') timer = setTimeout(load, wait);
   }
-  function gameCard(g) {
+  function gameCard(g, effects) {
     const game = new Darts.Game(g.mode, g.config, g.events);
     return h('article', { class: 'live-game' }, h('h2', {}, gameTitle(g)),
       game.over && h('div', { class: 'champion' }, h('strong', {}, game.players.size === 1 ? 'Geschafft' : outcome(g, game.winners)), h('span', {}, game.summary(game.players.get(game.winners[0])))),
-      drawScores(game));
+      drawScores(game, effects));
   }
   function cupCard(t) {
     const p = Tournament.plan(t), many = p.boards.length > 0 && !p.done, next = p.ready.filter(m => !m.games.length && !(many && m.board)).slice(0, 4);
@@ -2696,7 +2782,7 @@ function viewWatch(token, screen = false) {
       next.length > 0 && !(screen && many) && h('section', {}, h('h2', {}, many ? 'Danach' : 'Als Nächstes'), h('ul', { class: 'upnext' }, next.map(m => h('li', {}, h('span', {}, `${cupName(t, m.a)} gegen ${cupName(t, m.b)}`, h('small', {}, m.name + (m.board ? `, ${boardName(t, m.board)}` : ''))))))),
       planSections(t, p, m => h('div', { class: matchClass(m) }, matchSides(t, m))));
   }
-  function draw({ games, tournaments, names, recent = [] }) {
+  function draw({ games, tournaments, names, effects, recent = [] }) {
     players = Object.entries(names).map(([id, name]) => ({ id: +id, name }));
     if (screen) { // dort scrollt niemand: den Sieger nur zeigen, solange kein anderes Turnier läuft
       const open = tournaments.filter(t => !Tournament.plan(t).done);
@@ -2705,7 +2791,7 @@ function viewWatch(token, screen = false) {
     const lefts = [...main.querySelectorAll('.bracket')].map(b => b.scrollLeft), top = window.scrollY;
     idle = !games.length;
     app.className = base + (screen && idle ? ' idle' : '') + (games.length === 1 && !tournaments.length ? ' one' : games.length && tournaments.length ? ' split' : '');
-    main.replaceChildren(...(games.length || tournaments.length ? [games.length ? h('div', { class: 'live-games' }, games.map(gameCard)) : '', ...tournaments.map(cupCard)].filter(Boolean)
+    main.replaceChildren(...(games.length || tournaments.length ? [games.length ? h('div', { class: 'live-games' }, games.map(g => gameCard(g, effects))) : '', ...tournaments.map(cupCard)].filter(Boolean)
       : screen ? [pausePicture(recent)] : [h('div', { class: 'champion' }, h('strong', {}, 'Gerade läuft kein Spiel'), h('span', {}, 'Sobald eins beginnt, erscheint es hier von selbst.'))]));
     main.querySelectorAll('.bracket').forEach((b, i) => { b.scrollLeft = lefts[i] || 0; });
     main.dispatchEvent(new Event('drawn'));

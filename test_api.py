@@ -170,7 +170,7 @@ def run(env):
     expect("Veralteter Stand abgelehnt", (status, res["game"]["events"]), (409, ["T20", "S5", "M", "=60"]))
     for bad in ("T25", "S0", "S21", "=181", "x", 5, {"t": "add", "p": "1"}, {"t": "order", "o": [1, 1]}, {"t": "x"}, {"t": "swap", "p": 1}):
         expect(f"Ungültiges Ereignis {bad}", save(2, [bad])[0], 400)
-    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None, "effects": {"feuerwerk": True, "fruehstueck": True, "lolli": True}})
+    expect("Unveränderter Stand kurz beantwortet", call("GET", f"games/{game}?rev=2", cookie=anna)[1], {"rev": 2, "same": True, "writes": True, "board_name": None, "effects": {"feuerwerk": True, "fruehstueck": True, "lolli": True, "madhouse": True}})
     expect("Spieler im laufenden Spiel nicht löschbar", call("DELETE", f"players/{bert}", cookie=admin)[0], 409)
     expect("Laufendes Spiel steht als offen in der Statistik", [g["status"] for g in call("GET", "stats", cookie=anna)[1]["games"]], ["open"])
     expect("Spiel beenden", save(2, ["T20"], "done", {"winners": [anna_id], "rows": [{"p": anna_id, "v": "fertig"}]})[0], 200)
@@ -249,7 +249,7 @@ def run(env):
     expect("Zuschauer sieht das Turnier", [t["id"] for t in view["tournaments"]], [cup_id])
     expect("Nur Spitzname, Vorname, Anfangsbuchstabe", [view["names"][str(p)] for p in twins], ["Tom A.", "Tom B.", "Blitz"])
     expect("Nichts Internes für Zuschauer", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine", "password") if w in json.dumps(view)], sorted(view)),
-           ([], ["games", "names", "tournaments", "version"]))
+           ([], ["effects", "games", "names", "tournaments", "version"]))
     expect("Unverändert kurz beantwortet", look(first_key, version=view["version"])[1], {"same": True})
     save = lambda rev, status: call("PUT", f"games/{seen}", {"rev": rev, "events": ["T20"], "status": status, "result": {}}, admin)
     ids = lambda: [g["id"] for g in look(link())[1]["games"]]
@@ -280,12 +280,12 @@ def run(env):
     status, view, _ = beamer(first_wall)
     last = [g for g in view["recent"] if g["id"] == seen]
     expect("Bildschirm zeigt auch letzte Ergebnisse", (status, len(last), len(view["recent"]) <= 6, bool(view["app"])), (200, 1, True, True))
-    expect("Bildschirm kennt die Animationen", view["effects"], {"feuerwerk": True, "fruehstueck": True, "lolli": True})
+    expect("Bildschirm kennt die Animationen", view["effects"], {"feuerwerk": True, "fruehstueck": True, "lolli": True, "madhouse": True})
     expect("Bildschirm zeigt nur Kurznamen", ([w for w in ("Geheim", "Adler", "username", "created_by", "mine") if w in json.dumps(view)], view["names"][str(twins[2])]), ([], "Blitz"))
     expect("Bildschirm unverändert kurz beantwortet", beamer(first_wall, version=view["version"])[1], {"same": True})
     call("POST", "admin/watch-key", {}, admin)
     expect("Links sind nicht vertauschbar", (look(first_wall)[0], beamer(link())[0]), (404, 404))
-    expect("Zuschauer-Link ohne letzte Ergebnisse", [key in look(link())[1] for key in ("recent", "effects")], [False, False])
+    expect("Zuschauer-Link ohne letzte Ergebnisse", [key in look(link())[1] for key in ("recent", "app")], [False, False])
     call("DELETE", "admin/watch-key", cookie=admin)
     expect("Bildschirm unabhängig vom Zuschauer-Link", beamer(first_wall)[0], 200)
     call("POST", "admin/screen-key", {}, admin)
@@ -424,7 +424,7 @@ def run(env):
     expect("Doppel bleibt Doppel", call("GET", f"tournaments/{pairs}", cookie=anna)[1]["doubles"], True)
     call("DELETE", f"games/{game}", cookie=anna)
     call("DELETE", f"tournaments/{pairs}", cookie=anna)
-    both, only = {"feuerwerk": True, "fruehstueck": True, "lolli": True}, {"feuerwerk": False, "fruehstueck": True, "lolli": True}
+    both, only = {"feuerwerk": True, "fruehstueck": True, "lolli": True, "madhouse": True}, {"feuerwerk": False, "fruehstueck": True, "lolli": True, "madhouse": True}
     expect("Animationen nur für Admins", call("PUT", "admin/effects", only, anna)[0], 403)
     for bad in ({"feuerwerk": False}, {**both, "x": True}, {**both, "feuerwerk": 1}):
         expect(f"Animationen geprüft {bad}", call("PUT", "admin/effects", bad, admin)[0], 400)
