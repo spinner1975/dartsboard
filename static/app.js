@@ -500,12 +500,14 @@ async function loadRest() {
     showClock(rest.querySelector('.clock'));
   } catch { /* beim nächsten Mal wieder */ }
 }
-function endRest() {
+/** Pause beenden. Uhr und Logo führen immer zur Startseite, alles andere zurück ins Spiel oder Turnier. */
+function endRest(ev) {
   if (!rest) return;
+  const home = !!(ev && ev.target.closest('.pause-head > *'));
   rest.remove();
   rest = null;
   touched = Date.now();
-  if (user && !playing()) go(cupNow ? cupHref(cupNow) : '#');
+  if (user && home) go('#'); else if (user && !playing()) go(cupNow ? cupHref(cupNow) : '#');
 }
 /** Öffnet ein Spiel, das jemand hierher geschickt hat. Läuft ein Turnier mit seiner Scheibe, springt das Wandtablet dorthin: nie mitten aus einem Spiel und nur, wenn gerade niemand tippt. */
 async function tabletCup() {

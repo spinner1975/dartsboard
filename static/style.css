@@ -629,6 +629,7 @@ html:has(.watch) { font-size: clamp(16px, 1.15vw, 40px); }
 .crew .btn { min-height: 4.2rem; }
 .rest { position: fixed; inset: 0; z-index: 50; padding: 1.5rem; border: 0; background: var(--ground); color: var(--ink); text-align: left; font-weight: inherit; overflow: hidden; display: grid; align-content: center; }
 /* Niedrige Tablets: Name und Uhr bleiben ganz zu sehen, dafür weniger Ergebnisse */
+.rest .pause-head > * * { pointer-events: none; } /* die Uhr wird laufend neu gezeichnet, der Druck soll trotzdem ankommen */
 @media (max-height: 53rem) { .rest .results li:nth-child(n+5) { display: none; } .rest .pause { gap: 1.2rem; padding-top: 0; } }
 @media (max-height: 44rem) { .rest .results li:nth-child(n+3) { display: none; } .rest .pause-head .club { width: 8rem; height: 8rem; } .rest .clock strong { font-size: clamp(4rem, 14vw, 8rem); } .rest .pause-name { font-size: clamp(2.2rem, 6vw, 3.4rem); } }
 @media (max-height: 30rem) { .rest .pause section { display: none; } }
