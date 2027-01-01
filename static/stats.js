@@ -84,11 +84,15 @@ const Stats = (() => {
     clock: { label: 'Trefferquote', short: 'Quote', digits: 0, unit: ' %', get: s => ratio(s.clock.hits, s.clock.throws, 100) },
     fox: { label: 'Trefferquote', short: 'Quote', digits: 0, unit: ' %', get: s => ratio(s.fox.hits, s.fox.throws, 100) },
   };
-  /** Verlauf eines Spielers, älteste Spiele zuerst: je Spiel der Wert (v) und der Schnitt über die letzten "span" Spiele (avg).
-      Dafür zählen alle Darts dieser Spiele zusammen, ein langes Spiel wiegt also mehr als ein kurzes. */
-  function course(mode, games, id, span = 5) {
-    const own = games.map(x => ({ x, v: KEY[mode].get(add(blank(), x.game, id)) })).filter(t => t.v !== null);
-    return own.map((t, i) => ({ ...t, avg: KEY[mode].get(own.slice(Math.max(0, i - span + 1), i + 1).reduce((s, q) => add(s, q.x.game, id), blank())) }));
+  /** Verlauf eines Spielers, älteste Spiele zuerst: je Spiel der Wert (v) und der Gesamtschnitt bis dahin (avg).
+      Dafür zählen alle Darts zusammen, der letzte Wert ist also der Schnitt aus dem Vergleich. */
+  function course(mode, games, id) {
+    const all = blank();
+    return games.map(x => {
+      const v = KEY[mode].get(add(blank(), x.game, id));
+      add(all, x.game, id);
+      return { x, v, avg: KEY[mode].get(all) };
+    }).filter(t => t.v !== null);
   }
   const num = (v, digits = 0, unit = '') => (v === null || v === undefined || !isFinite(v) ? '–'
     : v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + unit);

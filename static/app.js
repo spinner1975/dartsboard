@@ -2141,7 +2141,7 @@ async function viewStats() {
       h('h2', { class: 'person' }, p.name),
       facts(Stats.facts(f.mode, s)),
       h('section', {}, h('h3', {}, `${K.label} im Verlauf`), courseBox(part, rows.map(r => r[0]), p, oneDay),
-      trend.length > 1 && h('details', {}, h('summary', {}, 'Als Tabelle'), table(['Datum', 'Spiel', K.label], [...trend].reverse().map(t => [dateOf(t.x.g.started), h('a', { href: '#auswertung/' + t.x.g.id }, gameTitle(t.x.g)), Stats.num(t.v, K.digits, K.unit)])))),
+      trend.length > 1 && h('details', {}, h('summary', {}, 'Als Tabelle'), table(['Datum', 'Spiel', K.label, 'Gesamt bis dahin'], [...trend].reverse().map(t => [dateOf(t.x.g.started), h('a', { href: '#auswertung/' + t.x.g.id }, gameTitle(t.x.g)), Stats.num(t.v, K.digits, K.unit), Stats.num(t.avg, K.digits, K.unit)])))),
       numbers.length > 0 && h('section', {}, h('h3', {}, 'Trefferquote je Zielzahl'), h('div', { class: 'bars' }, numbers.map(([n, a, b]) => {
         const bar = h('i');
         bar.style.height = b / a * 100 + '%';
@@ -2172,12 +2172,12 @@ async function viewStats() {
       // Alle Spiele, in denen einer der Gewählten geworfen hat, liegen in gleichem Abstand nebeneinander
       const axis = part.filter(x => on.some(([id]) => courses.get(id).some(t => t.x === x))), at = new Map(axis.map((x, i) => [x, i + 1]));
       const line = (id, key) => courses.get(id).map(t => [at.get(t.x), t[key]]);
-      const series = single ? [{ name: 'Spiel', slot: on[0][1], faint: true, points: line(on[0][0], 'v') }, { name: 'Schnitt', slot: on[0][1], points: line(on[0][0], 'avg') }]
+      const series = single ? [{ name: 'Spiel', slot: on[0][1], faint: true, points: line(on[0][0], 'v') }, { name: 'Gesamt', slot: on[0][1], points: line(on[0][0], 'avg') }]
         : on.map(([id, slot]) => ({ name: nameOf(id), slot, points: line(id, 'avg') }));
       const value = v => Stats.num(v, K.digits, K.unit);
       el.replaceChildren(...[
         courses.size > 1 && h('div', { class: 'picks', role: 'group', 'aria-label': 'Spieler in der Kurve' }, chips),
-        on.length ? h('p', { class: 'quiet' }, single ? 'Punkte: einzelne Spiele. Kräftige Linie: Schnitt der letzten 5 Spiele.' : 'Schnitt der jeweils letzten 5 Spiele.')
+        on.length ? h('p', { class: 'quiet' }, single ? 'Punkte: einzelne Spiele. Kräftige Linie: Gesamtschnitt bis dahin.' : 'Gesamtschnitt aus allen Spielen bis dahin.')
           : h('p', { class: 'quiet' }, `${chosen.name} hat hier noch keine zwei Spiele. Die Entwicklung erscheint ab dem zweiten Spiel.`),
         on.length > 0 && lineChart(series, { fit: true, ends: true, xText: i => (oneDay ? timeOf(axis[i - 1].g.started) : dateOf(axis[i - 1].g.started, false)), yText: value,
           label: 'Verlauf. ' + on.map(([id]) => `${nameOf(id)}: von ${value(courses.get(id)[0].avg)} auf ${value(courses.get(id).at(-1).avg)}`).join('. ') }),
