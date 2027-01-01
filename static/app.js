@@ -1302,27 +1302,42 @@ function cricketTable(game) {
 // ---------- Diagramme ----------
 
 /** Linien mit Fadenkreuz. series: [{name, slot, points: [[x, y], ...]}], xText(x): Beschriftung des Punkts. */
-/** print: feste Breite fürs Papier, dort unterscheiden sich die Linien auch durch ihr Muster. */
-function lineChart(series, { xText, yText = v => v, label, print = 0 }) {
+/** print: feste Breite fürs Papier, dort unterscheiden sich die Linien auch durch ihr Muster.
+    fit: Die Skala beginnt knapp unter dem kleinsten Wert statt bei 0. ends: Namen am Ende der Linien statt darüber.
+    Eine Linie mit "faint" tritt zurück und zeigt dafür jeden Punkt. */
+function lineChart(series, { xText, yText = v => v, label, print = 0, fit = false, ends = false }) {
   const box = h('figure', { class: 'chart' }), tip = h('div', { class: 'tip', hidden: true });
   const draw = () => {
-    const W = print || Math.max(260, box.clientWidth), H = 220, L = 40, B = 24, T = 10, Rr = 12;
+    const W = print || Math.max(260, box.clientWidth), H = ends ? 260 : 220, L = 40, B = 24, T = 10;
+    const short = name => (name.length > 12 ? name.slice(0, 11).trim() + '…' : name);
+    const Rr = ends ? 20 + 8 * Math.max(...series.map(l => short(l.name).length)) : 12;
     const xs = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b), ys = series.flatMap(s => s.points.map(p => p[1]));
-    const max = Math.max(...ys, 1), step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(s => max / s <= 5) || 1000, top = Math.ceil(max / step) * step;
-    const x = v => L + (xs.length < 2 ? 0.5 : (v - xs[0]) / (xs.at(-1) - xs[0])) * (W - L - Rr), y = v => T + (1 - Math.max(0, v) / top) * (H - T - B);
+    const max = Math.max(...ys, fit ? 0 : 1), min = fit ? Math.min(...ys) : 0;
+    const step = [...(fit ? [.1, .2, .5] : []), 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(s => (max - min) / s <= (fit ? 4 : 5)) || 1000;
+    const low = Math.floor(min / step), high = Math.max(Math.ceil(max / step), low + 1), bottom = low * step, top = high * step;
+    const x = v => L + (xs.length < 2 ? 0.5 : (v - xs[0]) / (xs.at(-1) - xs[0])) * (W - L - Rr), y = v => T + (1 - (Math.max(bottom, v) - bottom) / (top - bottom)) * (H - T - B);
     const s = Board.svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': label });
-    for (let v = 0; v <= top; v += step) {
-      s.append(Board.svg('line', { x1: L, x2: W - Rr, y1: y(v), y2: y(v), class: v ? 'grid' : 'axis' }), Board.svg('text', { x: L - 8, y: y(v) + 4, class: 'tick end' }, String(yText(v))));
+    for (let i = low; i <= high; i++) {
+      const v = +(i * step).toFixed(1);
+      s.append(Board.svg('line', { x1: L, x2: W - Rr, y1: y(v), y2: y(v), class: i > low ? 'grid' : 'axis' }), Board.svg('text', { x: L - 8, y: y(v) + 4, class: 'tick end' }, String(fit ? Stats.num(v, step < 1 ? 1 : 0) : yText(v))));
     }
     s.append(Board.svg('text', { x: L, y: H - 5, class: 'tick' }, xText(xs[0])));
     if (xs.length > 1) s.append(Board.svg('text', { x: W - Rr, y: H - 5, class: 'tick end' }, xText(xs.at(-1))));
     const cross = Board.svg('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
     s.append(cross);
+    const names = [];
     for (const l of series) {
-      if (l.points.length > 1) s.append(Board.svg('polyline', { points: l.points.map(p => `${x(p[0])},${y(p[1])}`).join(' '), class: `line s${l.slot}` }));
+      if (l.points.length > 1) s.append(Board.svg('polyline', { points: l.points.map(p => `${x(p[0])},${y(p[1])}`).join(' '), class: `line s${l.slot}${l.faint ? ' faint' : ends ? ' trend' : ''}` }));
+      if (l.faint) { s.append(...l.points.map(p => Board.svg('circle', { cx: x(p[0]), cy: y(p[1]), r: 2.5, class: `dot faint s${l.slot}` }))); continue; }
       const e = l.points.at(-1);
+      if (ends) names.push([short(l.name), y(e[1]) + 4]);
       s.append(Board.svg('circle', { cx: x(e[0]), cy: y(e[1]), r: 4.5, class: `dot s${l.slot}` }));
     }
+    // Namen auseinanderrücken, wenn Linien dicht beieinander enden
+    names.sort((a, b) => a[1] - b[1]);
+    names.forEach((n, i) => { if (i) n[1] = Math.max(n[1], names[i - 1][1] + 16); });
+    for (let i = names.length - 1, room = H - B; i >= 0; i--, room -= 16) names[i][1] = Math.min(names[i][1], room);
+    s.append(...names.map(([name, at]) => Board.svg('text', { x: W - Rr + 10, y: at, class: 'end-name' }, name)));
     const hover = ev => {
       const px = (ev.clientX - s.getBoundingClientRect().left) * W / s.getBoundingClientRect().width;
       const near = xs.reduce((a, b) => (Math.abs(x(b) - px) < Math.abs(x(a) - px) ? b : a));
@@ -1335,7 +1350,7 @@ function lineChart(series, { xText, yText = v => v, label, print = 0 }) {
     s.addEventListener('pointermove', hover);
     s.addEventListener('pointerdown', hover);
     s.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
-    box.replaceChildren(...[series.length > 1 && h('figcaption', { class: 'legend' }, series.map(l => h('span', {}, print ? Board.svg('svg', { viewBox: '0 0 34 8', width: 34, height: 8 }, Board.svg('line', { x1: 0, x2: 34, y1: 4, y2: 4, class: 'line s' + l.slot })) : h('i', { class: 'key s' + l.slot }), l.name))), s, tip].filter(Boolean));
+    box.replaceChildren(...[series.length > 1 && !ends && h('figcaption', { class: 'legend' }, series.map(l => h('span', {}, print ? Board.svg('svg', { viewBox: '0 0 34 8', width: 34, height: 8 }, Board.svg('line', { x1: 0, x2: 34, y1: 4, y2: 4, class: 'line s' + l.slot })) : h('i', { class: 'key s' + l.slot }), l.name))), s, tip].filter(Boolean));
   };
   if (print) { draw(); return box; }
   let width = 0;
@@ -2085,9 +2100,10 @@ async function viewStats() {
     return;
   }
   const games = raw.map(g => ({ g, game: Stats.load(g) }));
+  let picked = new Map(); // Spieler in der Kurve und ihre Farbe. Sie behalten sie, auch wenn andere dazukommen oder gehen
   const f = { mode: 'x01', days: 0, player: user.player, ...store.get('stats', {}) };
   if (!players.some(p => p.id === +f.player)) f.player = (players[0] || {}).id;
-  const body = h('div'), set = (k, v) => { f[k] = v; store.set('stats', f); draw(); };
+  const body = h('div'), set = (k, v) => { f[k] = v; store.set('stats', f); if (k === 'player') picked = new Map(); draw(); };
   // Freier Zeitraum (days = -1), anfangs der laufende Monat. Der Tag steht wie im Datumsfeld als JJJJ-MM-TT
   const today = new Date().toLocaleDateString('sv-SE');
   if (f.days !== -1) Object.assign(f, { from: today.slice(0, 8) + '01', to: today });
@@ -2115,7 +2131,7 @@ async function viewStats() {
     const rows = players.map(p => [p, sum(p.id)]).filter(r => r[1].games).sort((a, b) => K.get(b[1]) - K.get(a[1]));
     if (!rows.length) { body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, `In diesem Zeitraum gibt es kein beendetes Spiel ${MODES[f.mode]}.`))); return; }
     const row = rows.find(r => r[0].id === +f.player) || rows[0], [p, s] = row;
-    const trend = part.map(x => [x, Stats.add(Stats.blank(), x.game, p.id)]).filter(r => r[1].games).map(([x, one]) => ({ x, v: K.get(one) })).filter(t => t.v !== null);
+    const trend = Stats.course(f.mode, part, p.id);
     const numbers = Object.entries(s.numbers).map(([n, v]) => [+n, ...v]).sort((a, b) => a[0] - b[0]);
     body.replaceChildren(...[
       h('section', {}, h('h2', {}, 'Vergleich'), h('div', { class: 'scroll' }, h('table', { class: 'data compare' },
@@ -2124,8 +2140,7 @@ async function viewStats() {
           h('td', {}, Stats.key(f.mode, t)), h('td', {}, t.games), h('td', {}, t.versus ? `${t.wins} von ${t.versus}` : '–'), h('td', {}, Stats.num(t.darts)))))))),
       h('h2', { class: 'person' }, p.name),
       facts(Stats.facts(f.mode, s)),
-      h('section', {}, h('h3', {}, `${K.label} je Spiel`), trend.length < 2 ? h('p', { class: 'quiet' }, 'Die Entwicklung erscheint ab dem zweiten Spiel.')
-        : lineChart([{ name: p.name, slot: 1, points: trend.map((t, i) => [i + 1, t.v]) }], { xText: i => oneDay ? timeOf(trend[i - 1].x.g.started) : dateOf(trend[i - 1].x.g.started, false), yText: v => Stats.num(v, Number.isInteger(v) ? 0 : K.digits), label: 'Entwicklung von Spiel zu Spiel' }),
+      h('section', {}, h('h3', {}, `${K.label} im Verlauf`), courseBox(part, rows.map(r => r[0]), p, oneDay),
       trend.length > 1 && h('details', {}, h('summary', {}, 'Als Tabelle'), table(['Datum', 'Spiel', K.label], [...trend].reverse().map(t => [dateOf(t.x.g.started), h('a', { href: '#auswertung/' + t.x.g.id }, gameTitle(t.x.g)), Stats.num(t.v, K.digits, K.unit)])))),
       numbers.length > 0 && h('section', {}, h('h3', {}, 'Trefferquote je Zielzahl'), h('div', { class: 'bars' }, numbers.map(([n, a, b]) => {
         const bar = h('i');
@@ -2134,6 +2149,43 @@ async function viewStats() {
       })), h('p', { class: 'quiet' }, 'In Prozent der Darts auf diese Zahl.')),
       h('section', {}, h('h3', {}, 'Trefferbild'), hitMap(s.hits)),
     ].filter(Boolean));
+  }
+  /** Verlauf: allein mit jedem Spiel und der ruhigen Linie, im Vergleich nur die ruhigen Linien. */
+  function courseBox(part, candidates, chosen, oneDay) {
+    const K = Stats.KEY[f.mode], el = h('div', { class: 'stack' }), courses = new Map();
+    for (const q of candidates) { const c = Stats.course(f.mode, part, q.id); if (c.length > 1) courses.set(q.id, c); }
+    if (!courses.size) { el.append(h('p', { class: 'quiet' }, 'Die Entwicklung erscheint ab dem zweiten Spiel.')); return el; }
+    const shown = () => [...picked].filter(([id]) => courses.has(id));
+    if (!picked.size || !shown().length && courses.has(chosen.id)) picked = new Map([[chosen.id, 1]]);
+    const toggle = id => {
+      if (picked.has(id)) { if (shown().length > 1) picked.delete(id); } else {
+        for (const old of [...picked.keys()]) if (!courses.has(old)) picked.delete(old); // im Zeitraum nicht dabei, macht Platz
+        if (picked.size > 3) { toast('Höchstens vier Spieler gleichzeitig.', true); return; }
+        picked.set(id, [1, 2, 3, 4].find(n => ![...picked.values()].includes(n)));
+      }
+      drawCourse(id);
+    };
+    function drawCourse(focus) {
+      const on = shown(), single = on.length === 1;
+      const chips = candidates.filter(q => courses.has(q.id)).map(q => h('button', { type: 'button', class: 'btn small pick', 'data-id': q.id, 'aria-pressed': String(on.some(([id]) => id === q.id)), onclick: () => toggle(q.id) },
+        h('i', { class: 'key' + (on.some(([id]) => id === q.id) ? ' s' + picked.get(q.id) : '') }), q.name));
+      // Alle Spiele, in denen einer der Gewählten geworfen hat, liegen in gleichem Abstand nebeneinander
+      const axis = part.filter(x => on.some(([id]) => courses.get(id).some(t => t.x === x))), at = new Map(axis.map((x, i) => [x, i + 1]));
+      const line = (id, key) => courses.get(id).map(t => [at.get(t.x), t[key]]);
+      const series = single ? [{ name: 'Spiel', slot: on[0][1], faint: true, points: line(on[0][0], 'v') }, { name: 'Schnitt', slot: on[0][1], points: line(on[0][0], 'avg') }]
+        : on.map(([id, slot]) => ({ name: nameOf(id), slot, points: line(id, 'avg') }));
+      const value = v => Stats.num(v, K.digits, K.unit);
+      el.replaceChildren(...[
+        courses.size > 1 && h('div', { class: 'picks', role: 'group', 'aria-label': 'Spieler in der Kurve' }, chips),
+        on.length ? h('p', { class: 'quiet' }, single ? 'Punkte: einzelne Spiele. Kräftige Linie: Schnitt der letzten 5 Spiele.' : 'Schnitt der jeweils letzten 5 Spiele.')
+          : h('p', { class: 'quiet' }, `${chosen.name} hat hier noch keine zwei Spiele. Die Entwicklung erscheint ab dem zweiten Spiel.`),
+        on.length > 0 && lineChart(series, { fit: true, ends: true, xText: i => (oneDay ? timeOf(axis[i - 1].g.started) : dateOf(axis[i - 1].g.started, false)), yText: value,
+          label: 'Verlauf. ' + on.map(([id]) => `${nameOf(id)}: von ${value(courses.get(id)[0].avg)} auf ${value(courses.get(id).at(-1).avg)}`).join('. ') }),
+      ].filter(Boolean));
+      if (focus) el.querySelector(`[data-id="${focus}"]`)?.focus();
+    }
+    drawCourse();
+    return el;
   }
   function drawTotal(part) {
     const sum = id => part.reduce((s, x) => Stats.addTotal(s, x.game, id), Stats.blankTotal());

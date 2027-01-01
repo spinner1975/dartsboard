@@ -229,3 +229,14 @@ test('Aufnahme korrigieren rechnet das Spiel neu', () => {
   r = D.correct('cricket', k, ['T20', 'M', 'M', 'T19', 'M', 'M'], 1, 0, ['T20', 'S20', 'M']);
   assert.equal(r.game.players.get(1).points, 20); assert.equal(r.game.players.get(2).marks[19], 3);
 });
+
+test('Verlauf: Schnitt der letzten Spiele, alle Darts zählen zusammen', () => {
+  const { Game } = require('./static/engine.js'), Stats = (globalThis.Darts = require('./static/engine.js'), require('./static/stats.js'));
+  const play = (players, events) => ({ game: new Game('x01', { start: 301, in: 'single', out: 'double', players }, events) });
+  const games = [play([1, 2], ['=60', '=30']), play([2, 1], ['=45']), play([1], ['=90', '=90']), play([1], ['=30'])];
+  const round = list => list.map(t => [t.v, t.avg].map(v => Math.round(v * 10) / 10));
+  assert.deepEqual(round(Stats.course('x01', games, 1)), [[60, 60], [90, 80], [30, 67.5]]); // im zweiten Spiel hat er nicht geworfen
+  assert.deepEqual(round(Stats.course('x01', games, 1, 2)), [[60, 60], [90, 80], [30, 70]]);
+  assert.deepEqual(Stats.course('x01', games, 2).map(t => games.indexOf(t.x)), [0, 1]);
+  assert.deepEqual(Stats.course('cricket', games, 9), []);
+});

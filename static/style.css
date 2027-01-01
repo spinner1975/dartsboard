@@ -427,6 +427,9 @@ main div > section { margin-bottom: 2rem; }
 .dot.s1 { fill: var(--s1); } .dot.s2 { fill: var(--s2); } .dot.s3 { fill: var(--s3); } .dot.s4 { fill: var(--s4); } .dot.s5 { fill: var(--s5); } .dot.s6 { fill: var(--s6); } .dot.s7 { fill: var(--s7); } .dot.s8 { fill: var(--s8); }
 .key { display: inline-block; width: .8rem; height: .25rem; border-radius: 1rem; margin-right: .4rem; vertical-align: middle; }
 .key.s1 { background: var(--s1); } .key.s2 { background: var(--s2); } .key.s3 { background: var(--s3); } .key.s4 { background: var(--s4); } .key.s5 { background: var(--s5); } .key.s6 { background: var(--s6); } .key.s7 { background: var(--s7); } .key.s8 { background: var(--s8); }
+.line.trend { stroke-width: 3; stroke-linecap: round; } .line.faint { stroke-width: 1; opacity: .4; } .dot.faint { stroke: none; opacity: .55; }
+.end-name { fill: var(--ink); font-size: 14px; font-weight: 600; }
+.picks { display: flex; flex-wrap: wrap; gap: .5rem; } .pick[aria-pressed="false"] { color: var(--soft); background: none; } .pick .key { width: .8rem; height: .8rem; border-radius: .2rem; margin: 0; border: 1.5px solid var(--soft); } .pick[aria-pressed="true"] .key { border-color: transparent; }
 .legend { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; margin-bottom: .5rem; font-size: .92rem; }
 .tip { position: absolute; top: 1.8rem; padding: .5rem .7rem; border-radius: .5rem; background: var(--ink); color: var(--ground); font-size: .9rem; pointer-events: none; white-space: nowrap; }
 .bars { display: flex; gap: 2px; align-items: end; }
