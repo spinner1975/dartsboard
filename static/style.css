@@ -96,6 +96,7 @@ dialog header { display: flex; align-items: center; justify-content: space-betwe
 .check { display: flex; align-items: center; gap: .8rem; min-height: 3rem; cursor: pointer; }
 .check input { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; accent-color: var(--field); }
 .check span { flex: 1; font-weight: 600; } .check small { display: block; font-weight: 400; color: var(--soft); }
+.check.guests { width: fit-content; margin-top: .5rem; }
 .gate .check .club { width: 2.4rem; height: 2.4rem; margin: 0; }
 .picture-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .picture-row > span:not(.blank) { flex: 1 1 9rem; }

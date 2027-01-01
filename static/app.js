@@ -2101,8 +2101,14 @@ async function viewStats() {
   }
   const games = raw.map(g => ({ g, game: Stats.load(g) }));
   let picked = new Map(); // Spieler in der Kurve und ihre Farbe. Sie behalten sie, auch wenn andere dazukommen oder gehen
-  const f = { mode: 'x01', days: 0, player: user.player, ...store.get('stats', {}) };
+  const f = { mode: 'x01', days: 0, player: user.player, guests: false, ...store.get('stats', {}) };
   if (!players.some(p => p.id === +f.player)) f.player = (players[0] || {}).id;
+  // Spieler ohne Zugang erscheinen nur mit Haken. Ihre Spiele zählen für die Gegner trotzdem
+  const thrown = new Set(games.flatMap(x => [...x.game.players.values()].filter(p => p.turns.length).map(p => p.id)));
+  const guests = players.some(p => !p.account && thrown.has(p.id)), listed = () => players.filter(p => f.guests || p.account);
+  /** Leere Auswahl: Sagt dazu, wenn nur die ausgeblendeten Spieler geworfen haben. */
+  const nobody = (text, part) => body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, !f.guests && part.some(x => players.some(p => !p.account && x.game.players.get(p.id)?.turns.length))
+    ? 'Hier haben nur Spieler ohne Zugang geworfen. Mit dem Haken oben siehst du sie.' : text)));
   const body = h('div'), set = (k, v) => { f[k] = v; store.set('stats', f); if (k === 'player') picked = new Map(); draw(); };
   // Freier Zeitraum (days = -1), anfangs der laufende Monat. Der Tag steht wie im Datumsfeld als JJJJ-MM-TT
   const today = new Date().toLocaleDateString('sv-SE');
@@ -2111,7 +2117,8 @@ async function viewStats() {
   const range = h('div', { class: 'filters range' }, day('Von', 'from'), day('Bis', 'to'));
   page('#statistik', 'Statistik', h('div', { class: 'filters' },
     select('Spielart', [['all', 'Alle Würfe'], ...Object.entries(MODES)], f.mode, v => set('mode', v)),
-    select('Zeitraum', [[0, 'Gesamt'], [1, 'Heute'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate'], [-1, 'Frei wählen']], f.days, v => set('days', +v))), range, body,
+    select('Zeitraum', [[0, 'Gesamt'], [1, 'Heute'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letzte 12 Monate'], [-1, 'Frei wählen']], f.days, v => set('days', +v))), range,
+  guests && h('label', { class: 'check guests' }, h('input', { type: 'checkbox', checked: f.guests, onchange: ev => set('guests', ev.target.checked) }), h('span', {}, 'Auch Spieler ohne Zugang')), body,
   h('p', {}, button('Alle Würfe als Tabelle laden (CSV)', () => exportCsv(games.filter(x => x.g.status !== 'open')))));
   function draw() {
     // „Heute“ zählt ab Mitternacht, die längeren Zeiträume rückwärts ab jetzt
@@ -2128,8 +2135,8 @@ async function viewStats() {
     // Kennzahlen je Spielart zählen erst, wenn das Spiel nicht mehr läuft
     const part = inTime.filter(x => x.g.mode === f.mode && x.g.status !== 'open'), K = Stats.KEY[f.mode];
     const sum = id => part.reduce((s, x) => Stats.add(s, x.game, id), Stats.blank());
-    const rows = players.map(p => [p, sum(p.id)]).filter(r => r[1].games).sort((a, b) => K.get(b[1]) - K.get(a[1]));
-    if (!rows.length) { body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, `In diesem Zeitraum gibt es kein beendetes Spiel ${MODES[f.mode]}.`))); return; }
+    const rows = listed().map(p => [p, sum(p.id)]).filter(r => r[1].games).sort((a, b) => K.get(b[1]) - K.get(a[1]));
+    if (!rows.length) { nobody(`In diesem Zeitraum gibt es kein beendetes Spiel ${MODES[f.mode]}.`, part); return; }
     const row = rows.find(r => r[0].id === +f.player) || rows[0], [p, s] = row;
     const trend = Stats.course(f.mode, part, p.id);
     const numbers = Object.entries(s.numbers).map(([n, v]) => [+n, ...v]).sort((a, b) => a[0] - b[0]);
@@ -2189,8 +2196,8 @@ async function viewStats() {
   }
   function drawTotal(part) {
     const sum = id => part.reduce((s, x) => Stats.addTotal(s, x.game, id), Stats.blankTotal());
-    const rows = players.map(p => [p, sum(p.id)]).filter(r => r[1].darts).sort((a, b) => b[1].darts - a[1].darts);
-    if (!rows.length) { body.replaceChildren(h('div', { class: 'blank' }, h('p', {}, 'In diesem Zeitraum wurde noch nicht geworfen.'))); return; }
+    const rows = listed().map(p => [p, sum(p.id)]).filter(r => r[1].darts).sort((a, b) => b[1].darts - a[1].darts);
+    if (!rows.length) { nobody('In diesem Zeitraum wurde noch nicht geworfen.', part); return; }
     const [p, s] = rows.find(r => r[0].id === +f.player) || rows[0];
     const avg = t => Stats.num(t.points / t.darts, 2), count = v => Stats.num(v);
     const all = rows.reduce((a, [, t]) => ({ darts: a.darts + t.darts, points: a.points + t.points }), { darts: 0, points: 0 });
