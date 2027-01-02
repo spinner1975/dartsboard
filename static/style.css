@@ -51,6 +51,8 @@ form { display: grid; gap: 1rem; }
 .field { display: grid; gap: .3rem; }
 .field label, .select span, legend { font-weight: 600; font-size: .94rem; padding: 0; }
 .field small { color: var(--soft); }
+.secret { position: relative; display: grid; } .secret input { padding-right: 3.2rem; } .secret input::-ms-reveal { display: none; }
+.secret .icon-btn { position: absolute; right: .2rem; top: 50%; transform: translateY(-50%); color: var(--soft); }
 .select { display: grid; gap: .3rem; }
 .quarter { display: flex; align-items: center; gap: .3rem; }
 .quarter select { flex: 1; min-width: 0; padding: .5rem; }
